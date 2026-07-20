@@ -1,10 +1,12 @@
 import frappe
 from frappe import _
-from frappe.utils import getdate, today, add_months
+from frappe.utils import getdate, today, add_months, add_days
+from hrms.utils.holiday_list import get_holiday_list_for_employee
 
 def validate_timesheet(doc, method):
 	validate_date_locks(doc)
 	validate_overtime_eligibility(doc)
+	validate_single_overtime_type_per_day(doc)
 	validate_daily_limits(doc)
 
 def on_timesheet_submit(doc, method):
@@ -30,7 +32,7 @@ def validate_date_locks(doc):
 			frappe.throw(_("Row #{0}: Timesheet edits for previous months are locked out (Date: {1})").format(row.idx, log_date))
 
 def validate_overtime_eligibility(doc):
-	"""Only allows overtime logging if employee is on a timesheet-based salary slip assignment."""
+	"""Only allows overtime logging if employee has an active salary structure assignment."""
 	employee = doc.employee
 	if not employee:
 		return
@@ -57,70 +59,107 @@ def validate_overtime_eligibility(doc):
 				limit=1
 			)
 			
-			eligible = False
-			if assignment:
-				salary_structure = assignment[0].salary_structure
-				eligible = frappe.db.get_value("Salary Structure", salary_structure, "salary_slip_based_on_timesheet")
-				
-			if not eligible:
+			if not assignment:
 				frappe.throw(
-					_("Row #{0}: Overtime activity {1} is only allowed for employees with 'Salary Slip Based on Timesheet' active in their Salary Structure on {2}")
+					_("Row #{0}: Overtime activity {1} is only allowed for employees with an active Salary Structure Assignment on {2}")
 					.format(row.idx, row.activity_type, log_date)
 				)
+
+def validate_single_overtime_type_per_day(doc):
+	"""Enforce that there is at most one unique overtime type logged per employee per day."""
+	ot_by_date = {}
+	for row in doc.time_logs:
+		if not row.activity_type:
+			continue
+		ot_type = frappe.db.get_value("Activity Type", row.activity_type, "overtime_type")
+		if ot_type:
+			log_date = getdate(row.from_time)
+			ot_by_date.setdefault(log_date, set()).add(ot_type)
+
+	for log_date, ot_types in ot_by_date.items():
+		if len(ot_types) > 1:
+			frappe.throw(
+				_("On {0}, multiple different Overtime Types ({1}) are logged. Only one Overtime Type is allowed per day.")
+				.format(log_date, ", ".join(ot_types))
+			)
 
 def validate_daily_limits(doc):
 	"""Validates daily standard working hours and absolute max working hours against other timesheets."""
 	employee = doc.employee
-	if not employee:
+	if not employee or not doc.time_logs:
 		return
+
+	# Group log rows in this timesheet by date, and build activity type cache to avoid database hit in loop
+	daily_logs = {}
+	activity_types = list(set(row.activity_type for row in doc.time_logs if row.activity_type))
+	
+	activity_overtime_map = {}
+	if activity_types:
+		activity_overtime_map = {
+			act.name: bool(act.overtime_type)
+			for act in frappe.get_all("Activity Type", filters={"name": ["in", activity_types]}, fields=["name", "overtime_type"])
+		}
 
 	# Load limits from settings
 	standard_working_hours = frappe.db.get_single_value("HR Settings", "standard_working_hours") or 8.0
-	max_hours_limit = frappe.db.get_single_value("Payroll Settings", "max_working_hours_against_timesheet") or 12.0
+	max_hours_limit = frappe.db.get_single_value("Payroll Settings", "max_working_hours_against_timesheet")
 
-	# Group log rows in this timesheet by date
-	daily_logs = {}
+	dates_to_check = set()
 	for row in doc.time_logs:
-		log_date = getdate(row.from_time).strftime("%Y-%m-%d")
-		is_ot = bool(frappe.db.get_value("Activity Type", row.activity_type, "overtime_type"))
-		daily_logs.setdefault(log_date, {"standard": 0.0, "total": 0.0})
-		daily_logs[log_date]["total"] += row.hours
+		log_date = getdate(row.from_time)
+		log_date_str = log_date.strftime("%Y-%m-%d")
+		dates_to_check.add(log_date_str)
+		is_ot = activity_overtime_map.get(row.activity_type, False)
+		daily_logs.setdefault(log_date_str, {"standard": 0.0, "total": 0.0})
+		daily_logs[log_date_str]["total"] += row.hours
 		if not is_ot:
-			daily_logs[log_date]["standard"] += row.hours
+			daily_logs[log_date_str]["standard"] += row.hours
+
+	if not dates_to_check:
+		return
+
+	# Fetch all other timesheet details for this employee on these dates in ONE query
+	filters = {
+		"employee": employee,
+		"docstatus": 1
+	}
+	if doc.name:
+		filters["name"] = ["!=", doc.name]
+		
+	other_timesheets = frappe.get_all("Timesheet", filters=filters, pluck="name")
+	
+	other_daily_hours = {}
+	if other_timesheets:
+		min_date = min(dates_to_check)
+		max_date = max(dates_to_check)
+		
+		# Fetch details for the range of dates
+		TimesheetDetail = frappe.qb.DocType("Timesheet Detail")
+		ActivityType = frappe.qb.DocType("Activity Type")
+		query = (
+			frappe.qb.from_(TimesheetDetail)
+			.join(ActivityType)
+			.on(TimesheetDetail.activity_type == ActivityType.name)
+			.select(TimesheetDetail.from_time, TimesheetDetail.hours, ActivityType.overtime_type)
+			.where(TimesheetDetail.parent.isin(other_timesheets))
+			.where(TimesheetDetail.from_time.between(min_date + " 00:00:00", max_date + " 23:59:59"))
+		)
+		details = query.run(as_dict=True)
+		
+		for d in details:
+			log_date_str = getdate(d.from_time).strftime("%Y-%m-%d")
+			if log_date_str not in dates_to_check:
+				continue
+			is_ot = bool(d.overtime_type)
+			other_daily_hours.setdefault(log_date_str, {"standard": 0.0, "total": 0.0})
+			other_daily_hours[log_date_str]["total"] += d.hours
+			if not is_ot:
+				other_daily_hours[log_date_str]["standard"] += d.hours
 
 	for log_date_str, hours in daily_logs.items():
-		log_date = getdate(log_date_str)
-		
-		# Fetch other logs for this date from the DB (excluding current timesheet if it exists)
-		filters = {
-			"employee": employee,
-			"docstatus": ["<", 2]
-		}
-		if doc.name:
-			filters["name"] = ["!=", doc.name]
-			
-		other_timesheets = frappe.get_all("Timesheet", filters=filters, pluck="name")
-		
-		other_standard = 0.0
-		other_total = 0.0
-		
-		if other_timesheets:
-			details = frappe.get_all(
-				"Timesheet Detail",
-				filters={
-					"parent": ["in", other_timesheets],
-					"from_time": ("between", [log_date_str + " 00:00:00", log_date_str + " 23:59:59"])
-				},
-				fields=["activity_type", "hours"]
-			)
-			for d in details:
-				is_ot = bool(frappe.db.get_value("Activity Type", d.activity_type, "overtime_type"))
-				other_total += d.hours
-				if not is_ot:
-					other_standard += d.hours
-
-		total_standard = hours["standard"] + other_standard
-		total_hours = hours["total"] + other_total
+		other = other_daily_hours.get(log_date_str, {"standard": 0.0, "total": 0.0})
+		total_standard = hours["standard"] + other["standard"]
+		total_hours = hours["total"] + other["total"]
 
 		# 1. Block if standard hours exceed HR Settings limit
 		if total_standard > standard_working_hours:
@@ -130,7 +169,7 @@ def validate_daily_limits(doc):
 			)
 
 		# 2. Block if total hours exceed Payroll Settings limit
-		if total_hours > max_hours_limit:
+		if max_hours_limit and total_hours > max_hours_limit:
 			frappe.throw(
 				_("On {0}, total logged hours ({1} hrs) exceed the maximum daily allowed hours limit ({2} hrs)")
 				.format(log_date_str, total_hours, max_hours_limit)
@@ -150,11 +189,18 @@ def generate_attendance(doc):
 	auto_submit = frappe.db.get_single_value("Payroll Settings", "auto_submit_attendance")
 	overwrite = frappe.db.get_single_value("Payroll Settings", "overwrite_existing_attendance")
 
-	# Group hours logged by date
+	# Group hours and overtime logged by date
 	daily_hours = {}
+	daily_overtime = {}
 	for row in doc.time_logs:
 		log_date = getdate(row.from_time)
 		daily_hours[log_date] = daily_hours.get(log_date, 0.0) + row.hours
+		if row.activity_type:
+			ot_type = frappe.db.get_value("Activity Type", row.activity_type, "overtime_type")
+			if ot_type:
+				if log_date not in daily_overtime:
+					daily_overtime[log_date] = [ot_type, 0.0]
+				daily_overtime[log_date][1] += row.hours
 
 	for log_date, hours in daily_hours.items():
 		# 1. Skip holidays
@@ -178,6 +224,11 @@ def generate_attendance(doc):
 		else:
 			status = "Absent"
 
+		ot_type = None
+		ot_hours = 0.0
+		if log_date in daily_overtime:
+			ot_type, ot_hours = daily_overtime[log_date]
+
 		# Check existing attendance
 		existing = frappe.get_all("Attendance", filters={"employee": employee, "attendance_date": log_date, "docstatus": ["<", 2]}, fields=["name", "docstatus", "status"])
 		
@@ -196,6 +247,8 @@ def generate_attendance(doc):
 			att_doc.status = status
 			att_doc.attendance_source = "Timesheet"
 			att_doc.working_hours = hours
+			att_doc.overtime_type = ot_type
+			att_doc.actual_overtime_duration = ot_hours
 			att_doc.save(ignore_permissions=True)
 			if auto_submit:
 				att_doc.submit()
@@ -207,6 +260,8 @@ def generate_attendance(doc):
 			att_doc.status = status
 			att_doc.attendance_source = "Timesheet"
 			att_doc.working_hours = hours
+			att_doc.overtime_type = ot_type
+			att_doc.actual_overtime_duration = ot_hours
 			att_doc.save(ignore_permissions=True)
 			if auto_submit:
 				att_doc.submit()
@@ -240,17 +295,104 @@ def cancel_linked_attendance(doc):
 			att_doc.cancel()
 		att_doc.delete(ignore_permissions=True)
 
+
 def is_holiday(employee, date):
 	"""Checks if a date is a holiday in the employee's Holiday List."""
-	holiday_list = frappe.db.get_value("Employee", employee, "holiday_list")
-	if not holiday_list:
-		company = frappe.db.get_value("Employee", employee, "company")
-		holiday_list = frappe.db.get_value("Company", company, "default_holiday_list")
-	
+	holiday_list = get_holiday_list_for_employee(employee)
 	if not holiday_list:
 		return False
 		
 	return bool(frappe.db.exists("Holiday", {"parent": holiday_list, "holiday_date": date}))
+
+def get_employees_holidays(employees, start_date, end_date):
+	"""Batch fetches holidays for multiple employees within a date range."""
+	emp_holidays = {}
+	holiday_list_to_employees = {}
+	for emp in employees:
+		h_list = get_holiday_list_for_employee(emp)
+		if h_list:
+			holiday_list_to_employees.setdefault(h_list, []).append(emp)
+		else:
+			emp_holidays[emp] = set()
+
+	for h_list, emps in holiday_list_to_employees.items():
+		Holiday = frappe.qb.DocType("Holiday")
+		query = (
+			frappe.qb.from_(Holiday)
+			.select(Holiday.holiday_date)
+			.where(Holiday.parent == h_list)
+			.where(Holiday.holiday_date.between(start_date, end_date))
+		)
+		holidays = {getdate(h.holiday_date) for h in query.run(as_dict=True)}
+		for emp in emps:
+			emp_holidays[emp] = holidays
+
+	return emp_holidays
+
+def get_employees_leaves(employees, start_date, end_date):
+	"""Batch fetches leave applications for multiple employees within a date range."""
+	LeaveApplication = frappe.qb.DocType("Leave Application")
+	query = (
+		frappe.qb.from_(LeaveApplication)
+		.select(
+			LeaveApplication.employee, 
+			LeaveApplication.leave_type, 
+			LeaveApplication.from_date, 
+			LeaveApplication.to_date, 
+			LeaveApplication.half_day, 
+			LeaveApplication.half_day_date
+		)
+		.where(LeaveApplication.employee.isin(list(employees)))
+		.where(LeaveApplication.docstatus == 1)
+		.where((LeaveApplication.from_date <= end_date) & (LeaveApplication.to_date >= start_date))
+	)
+	leaves = query.run(as_dict=True)
+	
+	emp_leaves = {emp: {} for emp in employees}
+	for l in leaves:
+		emp = l.employee
+		if emp not in emp_leaves:
+			continue
+		curr_date = getdate(max(l.from_date, getdate(start_date)))
+		end_curr = getdate(min(l.to_date, getdate(end_date)))
+		while curr_date <= end_curr:
+			is_half = bool(l.half_day and l.half_day_date == curr_date)
+			existing = emp_leaves[emp].get(curr_date)
+			if not existing or (existing[1] and not is_half):
+				emp_leaves[emp][curr_date] = (l.leave_type, is_half)
+			curr_date = getdate(add_days(curr_date, 1))
+			
+	return emp_leaves
+
+def get_employees_logged_hours(employees, start_date, end_date):
+	"""Batch fetches standard (non-overtime) hours logged in timesheets for employees."""
+	TimesheetDetail = frappe.qb.DocType("Timesheet Detail")
+	Timesheet = frappe.qb.DocType("Timesheet")
+	ActivityType = frappe.qb.DocType("Activity Type")
+
+	query = (
+		frappe.qb.from_(TimesheetDetail)
+		.join(Timesheet)
+		.on(TimesheetDetail.parent == Timesheet.name)
+		.join(ActivityType)
+		.on(TimesheetDetail.activity_type == ActivityType.name)
+		.select(Timesheet.employee, TimesheetDetail.from_time, TimesheetDetail.hours)
+		.where(Timesheet.employee.isin(list(employees)))
+		.where(Timesheet.docstatus == 1)
+		.where(TimesheetDetail.from_time.between(str(start_date) + " 00:00:00", str(end_date) + " 23:59:59"))
+		.where((ActivityType.overtime_type.isnull()) | (ActivityType.overtime_type == ""))
+	)
+	details = query.run(as_dict=True)
+	
+	emp_hours = {emp: {} for emp in employees}
+	for d in details:
+		emp = d.employee
+		if emp not in emp_hours:
+			continue
+		log_date = getdate(d.from_time)
+		emp_hours[emp][log_date] = emp_hours[emp].get(log_date, 0.0) + d.hours
+		
+	return emp_hours
 
 def get_leave_details(employee, date):
 	"""Returns (leave_type, is_half_day) if employee is on leave on this date."""
@@ -269,3 +411,12 @@ def get_leave_details(employee, date):
 		is_half = bool(leave.half_day and leave.half_day_date == date)
 		return leave.leave_type, is_half
 	return None, False
+
+def daterange(start_date, end_date):
+	"""Generates date objects from start_date to end_date inclusive."""
+	curr = getdate(start_date)
+	end = getdate(end_date)
+	while curr <= end:
+		yield curr
+		curr = getdate(add_days(curr, 1))
+

@@ -1,6 +1,6 @@
 import frappe
 from frappe import _
-from frappe.utils import getdate, today, add_days, add_to_date, get_datetime
+from frappe.utils import getdate, today, add_days, add_to_date, get_datetime, format_date, flt
 import json
 
 @frappe.whitelist()
@@ -44,47 +44,47 @@ def get_employee_timesheet_data(start_date, end_date, employee=None):
 		)
 
 	# Get Leaves
-	leaves = frappe.db.sql("""
-		SELECT 
-			leave_type, from_date, to_date, half_day, half_day_date
-		FROM 
-			`tabLeave Application`
-		WHERE 
-			employee = %(employee)s
-			AND docstatus = 1
-			AND (from_date <= %(end_date)s AND to_date >= %(start_date)s)
-	""", {
-		"employee": employee,
-		"start_date": start_date,
-		"end_date": end_date
-	}, as_dict=True)
+	LeaveApplication = frappe.qb.DocType("Leave Application")
+	query = (
+		frappe.qb.from_(LeaveApplication)
+		.select(LeaveApplication.leave_type, LeaveApplication.from_date, LeaveApplication.to_date, LeaveApplication.half_day, LeaveApplication.half_day_date)
+		.where(LeaveApplication.employee == employee)
+		.where(LeaveApplication.docstatus == 1)
+		.where((LeaveApplication.from_date <= end_date) & (LeaveApplication.to_date >= start_date))
+	)
+	leaves = query.run(as_dict=True)
 
 	# Get Timesheets
-	timesheets = frappe.db.sql("""
-		SELECT 
-			t.name, t.status, t.workflow_state, d.name as detail_name, d.from_time, d.hours, d.project, d.activity_type, d.description
-		FROM 
-			`tabTimesheet Detail` d
-		INNER JOIN 
-			`tabTimesheet` t ON d.parent = t.name
-		WHERE 
-			t.employee = %(employee)s
-			AND t.docstatus < 2
-			AND d.from_time BETWEEN %(start_date)s AND %(end_date)s
-	""", {
-		"employee": employee,
-		"start_date": start_date + " 00:00:00",
-		"end_date": end_date + " 23:59:59"
-	}, as_dict=True)
+	TimesheetDetail = frappe.qb.DocType("Timesheet Detail")
+	Timesheet = frappe.qb.DocType("Timesheet")
+	query = (
+		frappe.qb.from_(TimesheetDetail)
+		.join(Timesheet)
+		.on(TimesheetDetail.parent == Timesheet.name)
+		.select(
+			Timesheet.name, Timesheet.status, Timesheet.workflow_state, 
+			TimesheetDetail.name.as_("detail_name"), TimesheetDetail.from_time, 
+			TimesheetDetail.hours, TimesheetDetail.project, TimesheetDetail.activity_type, 
+			TimesheetDetail.description
+		)
+		.where(Timesheet.employee == employee)
+		.where(Timesheet.docstatus < 2)
+		.where(TimesheetDetail.from_time.between(start_date + " 00:00:00", end_date + " 23:59:59"))
+	)
+	timesheets = query.run(as_dict=True)
 
 	# Get Projects and Activity Types lists
 	projects = frappe.get_all("Project", filters={"status": "Open"}, fields=["name", "project_name"])
 	activities = frappe.get_all("Activity Type", fields=["name", "overtime_type"])
 
+	# Get active Timesheet workflow
+	workflow_name = frappe.db.get_value("Workflow", {"document_type": "Timesheet", "is_active": 1}, "name")
+
 	return {
 		"employee": employee,
 		"employee_name": frappe.db.get_value("Employee", employee, "employee_name"),
 		"is_timesheet_based": is_timesheet_based,
+		"has_workflow": bool(workflow_name),
 		"holidays": [str(h) for h in holidays],
 		"leaves": leaves,
 		"timesheets": timesheets,
@@ -101,24 +101,35 @@ def get_employee_timesheet_data(start_date, end_date, employee=None):
 def save_timesheet(employee, start_date, end_date, time_logs, timesheet_name=None):
 	"""Creates or updates a Timesheet document with the provided time logs."""
 	time_logs = json.loads(time_logs)
+	workflow_name = frappe.db.get_value("Workflow", {"document_type": "Timesheet", "is_active": 1}, "name")
 
 	# 1. Resolve Timesheet Document
 	ts_doc = None
 	if timesheet_name and frappe.db.exists("Timesheet", timesheet_name):
-		ts_doc = frappe.get_doc("Timesheet", timesheet_name)
-		ts_doc.set("time_logs", [])
-	else:
-		# Check overlap using start_date/end_date range
-		existing = frappe.get_all(
-			"Timesheet",
-			filters={
-				"employee": employee,
-				"docstatus": 0,
-				"start_date": [">=", start_date],
-				"end_date": ["<=", end_date]
-			},
-			pluck="name"
-		)
+		loaded_ts = frappe.get_doc("Timesheet", timesheet_name)
+		# Allow editing if docstatus is 0, and if workflow exists, verify state is editable
+		is_editable = False
+		if loaded_ts.docstatus == 0:
+			if workflow_name:
+				is_editable = loaded_ts.workflow_state in ["Draft", "", None]
+			else:
+				is_editable = True
+
+		if is_editable:
+			ts_doc = loaded_ts
+			ts_doc.set("time_logs", [])
+
+	if not ts_doc:
+		filters = {
+			"employee": employee,
+			"docstatus": 0,
+			"start_date": [">=", start_date],
+			"end_date": ["<=", end_date]
+		}
+		if workflow_name:
+			filters["workflow_state"] = ["in", ["Draft", "", None]]
+		existing = frappe.get_all("Timesheet", filters=filters, pluck="name")
+		
 		if existing:
 			ts_doc = frappe.get_doc("Timesheet", existing[0])
 			ts_doc.set("time_logs", [])
@@ -132,16 +143,14 @@ def save_timesheet(employee, start_date, end_date, time_logs, timesheet_name=Non
 			ts_doc.start_date = start_date
 			ts_doc.end_date = end_date
 			ts_doc.company = frappe.db.get_value("Employee", employee, "company")
-			ts_doc.workflow_state = "Draft"
-
-	if not ts_doc.workflow_state:
-		ts_doc.workflow_state = "Draft"
+			if workflow_name:
+				ts_doc.workflow_state = "Draft"
 
 	# 2. Append Logs and Calculate Datetime Boundaries
 	for log in time_logs:
 		log_hours = flt(log.get("hours"))
-		# Calculate from_time & to_time safely
-		from_time = get_datetime(log.get("date") + " 09:00:00")
+		log_date = log.get("date") or start_date
+		from_time = get_datetime(str(log_date) + " 09:00:00")
 		to_time = add_to_date(from_time, hours=log_hours)
 
 		ts_doc.append("time_logs", {
@@ -162,18 +171,22 @@ def save_timesheet(employee, start_date, end_date, time_logs, timesheet_name=Non
 
 	ts_doc.save(ignore_permissions=True)
 	frappe.db.commit()
-	return {"success": True, "timesheet_name": ts_doc.name, "workflow_state": ts_doc.workflow_state}
+	return {"success": True, "timesheet_name": ts_doc.name, "workflow_state": ts_doc.workflow_state if workflow_name else ts_doc.status}
 
 @frappe.whitelist()
 def get_pending_approvals():
-	"""Loads timesheets in Pending Approval workflow state for the approver."""
+	"""Loads timesheets in Pending Approval workflow state (or Draft if no workflow exists)."""
 	user = frappe.session.user
 	user_roles = frappe.get_roles()
 	
 	is_hr_manager = "HR Manager" in user_roles or "System Manager" in user_roles
+	workflow_name = frappe.db.get_value("Workflow", {"document_type": "Timesheet", "is_active": 1}, "name")
 	
-	# Fetch timesheets in Pending Approval
-	filters = {"workflow_state": "Pending Approval", "docstatus": 0}
+	filters = {"docstatus": 0}
+	if workflow_name:
+		filters["workflow_state"] = "Pending Approval"
+	else:
+		filters["status"] = "Draft"
 	
 	if not is_hr_manager:
 		# If user is a Department Head, fetch for their department employees
@@ -182,52 +195,178 @@ def get_pending_approvals():
 			employees = frappe.get_all("Employee", filters={"department": dept}, pluck="name")
 			filters["employee"] = ["in", employees]
 		else:
-			# Fallback to empty if not HR or department head
 			return []
 
 	pending_timesheets = frappe.get_all(
 		"Timesheet",
 		filters=filters,
-		fields=["name", "employee", "employee_name", "start_date", "end_date", "total_hours", "workflow_state"]
+		fields=["name", "employee", "employee_name", "start_date", "end_date", "total_hours", "workflow_state", "status"]
 	)
 
+	from frappe.model.workflow import get_transitions
+
 	for ts in pending_timesheets:
-		# Append daily logs breakdown
 		logs = frappe.get_all(
 			"Timesheet Detail",
 			filters={"parent": ts.name},
 			fields=["from_time", "hours", "project", "activity_type", "description"]
 		)
 		ts["logs"] = logs
+		
+		if workflow_name:
+			doc = frappe.get_doc("Timesheet", ts.name)
+			transitions = get_transitions(doc)
+			ts["transitions"] = [t.action for t in transitions]
+		else:
+			ts["transitions"] = ["Approve", "Reject"]
 
 	return pending_timesheets
 
 @frappe.whitelist()
 def process_approval(timesheet_name, action, comment=None):
-	"""Approves or Rejects a timesheet using the workflow engine."""
+	"""Approves, Rejects, or Submits a timesheet dynamically based on whether workflow exists."""
 	doc = frappe.get_doc("Timesheet", timesheet_name)
+	workflow_name = frappe.db.get_value("Workflow", {"document_type": "Timesheet", "is_active": 1}, "name")
 	
-	# Transition workflow state
-	# Valid actions are "Approve" (Approved) or "Reject" (Draft)
-	from frappe.model.workflow import apply_workflow
-	doc = apply_workflow(doc, action)
-	
-	if comment:
-		doc.add_comment("Comment", text=f"Workflow Action '{action}': {comment}")
+	if workflow_name:
+		from frappe.model.workflow import apply_workflow
+		doc = apply_workflow(doc, action)
+		if comment:
+			doc.add_comment("Comment", text=f"Workflow Action '{action}': {comment}")
+	else:
+		# Standard docstatus submissions
+		if action == "Submit":
+			doc.submit()
+		elif action == "Cancel":
+			doc.cancel()
+		if comment:
+			doc.add_comment("Comment", text=f"Action '{action}': {comment}")
 		
-	doc.save(ignore_permissions=True)
 	frappe.db.commit()
+	return {"success": True, "workflow_state": doc.workflow_state if workflow_name else doc.status}
 
-	# If workflow is Approved, submit it (transition Approved -> Submitted)
-	if doc.workflow_state == "Approved":
-		doc = apply_workflow(doc, "Submit")
-		doc.save(ignore_permissions=True)
-		frappe.db.commit()
+@frappe.whitelist()
+def validate_payroll_timesheet_coverage(payroll_entry_name):
+	"""Client-side validation of timesheet coverage for all employees in a Payroll Entry."""
+	pe = frappe.get_doc("Payroll Entry", payroll_entry_name)
+	
+	from timesheet_payroll_integration.timesheet_payroll_integration.api.timesheet import (
+		get_employees_holidays,
+		get_employees_leaves,
+		get_employees_logged_hours,
+		daterange
+	)
+	
+	minimum_hours_per_day = frappe.db.get_single_value("Payroll Settings", "minimum_hours_per_day") or 8.0
+	missing_records = []
 
-	return {"success": True, "workflow_state": doc.workflow_state}
+	employees = [emp_row.employee for emp_row in pe.employees]
+	if not employees:
+		return {
+			"html": "<div class='alert alert-warning' style='margin: 10px 0;'>No employees found in Payroll Entry.</div>",
+			"missing_count": 0
+		}
 
-def flt(val):
-	try:
-		return float(val or 0.0)
-	except ValueError:
-		return 0.0
+	# Bulk load employee attributes (joining / relieving dates, name)
+	employee_attrs = {
+		emp.name: emp 
+		for emp in frappe.get_all(
+			"Employee",
+			filters={"name": ["in", employees]},
+			fields=["name", "employee_name", "date_of_joining", "relieving_date"]
+		)
+	}
+
+	# Batch load holidays, leaves, and logged timesheet hours
+	holidays_map = get_employees_holidays(employees, pe.start_date, pe.end_date)
+	leaves_map = get_employees_leaves(employees, pe.start_date, pe.end_date)
+	logged_hours_map = get_employees_logged_hours(employees, pe.start_date, pe.end_date)
+
+	for emp_row in pe.employees:
+		employee = emp_row.employee
+		attrs = employee_attrs.get(employee)
+		if not attrs:
+			continue
+
+		joining_date = getdate(attrs.date_of_joining) if attrs.date_of_joining else None
+		relieving_date = getdate(attrs.relieving_date) if attrs.relieving_date else None
+		
+		emp_holidays = holidays_map.get(employee, set())
+		emp_leaves = leaves_map.get(employee, {})
+		emp_logged = logged_hours_map.get(employee, {})
+
+		# Check each date in the period range
+		for log_date in daterange(pe.start_date, pe.end_date):
+			if joining_date and log_date < joining_date:
+				continue
+			if relieving_date and log_date > relieving_date:
+				continue
+			
+			# Skip holidays
+			if log_date in emp_holidays:
+				continue
+			
+			# Check leave
+			leave_info = emp_leaves.get(log_date)
+			is_half_day = False
+			if leave_info:
+				if not leave_info[1]: # Full leave
+					continue
+				is_half_day = True
+
+			expected_hrs = minimum_hours_per_day / 2.0 if is_half_day else minimum_hours_per_day
+			logged_hrs = emp_logged.get(log_date, 0.0)
+
+			if flt(logged_hrs) < expected_hrs:
+				missing_records.append({
+					"employee": employee,
+					"employee_name": attrs.employee_name,
+					"date": log_date,
+					"expected": expected_hrs,
+					"logged": logged_hrs
+				})
+
+	if not missing_records:
+		return {
+			"html": "<div class='alert alert-success' style='margin: 10px 0;'><b>Success:</b> All employee timesheets are fully logged for this period.</div>",
+			"missing_count": 0
+		}
+
+	report_lines = []
+	for r in missing_records:
+		report_lines.append(f"""
+			<tr>
+				<td>{r['employee']}</td>
+				<td>{r['employee_name']}</td>
+				<td>{format_date(r['date'])}</td>
+				<td style="text-align: right;">{r['expected']:.1f}</td>
+				<td style="text-align: right;">{r['logged']:.1f}</td>
+				<td style="color: red; font-weight: bold;">Incomplete</td>
+			</tr>
+		""")
+	
+	rows_html = "".join(report_lines)
+	table_html = f"""
+		<div style="max-height: 250px; overflow-y: auto; border: 1px solid #d1d8dd; border-radius: 4px; margin: 10px 0;">
+			<table class="table table-bordered" style="margin: 0; font-size: 13px;">
+				<thead>
+					<tr style="background-color: #f8f9fa;">
+						<th>Employee ID</th>
+						<th>Employee Name</th>
+						<th>Date</th>
+						<th style="text-align: right;">Expected Hours</th>
+						<th style="text-align: right;">Logged Hours</th>
+						<th>Status</th>
+					</tr>
+				</thead>
+				<tbody>
+					{rows_html}
+				</tbody>
+			</table>
+		</div>
+	"""
+	return {
+		"html": table_html,
+		"missing_count": len(missing_records)
+	}
+

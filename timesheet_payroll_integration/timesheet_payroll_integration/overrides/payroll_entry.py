@@ -1,6 +1,6 @@
 import frappe
 from frappe import _
-from frappe.utils import flt, getdate
+from frappe.utils import flt, getdate, format_date
 from hrms.payroll.doctype.payroll_entry.payroll_entry import PayrollEntry
 
 class CustomPayrollEntry(PayrollEntry):
@@ -13,59 +13,74 @@ class CustomPayrollEntry(PayrollEntry):
 		if not frappe.db.get_single_value("Payroll Settings", "validate_timesheets_during_payroll"):
 			return
 
-		from timesheet_payroll_integration.timesheet_payroll_integration.api.timesheet import is_holiday, get_leave_details
-		
+		from timesheet_payroll_integration.timesheet_payroll_integration.api.timesheet import (
+			get_employees_holidays,
+			get_employees_leaves,
+			get_employees_logged_hours,
+			daterange
+		)
+
 		minimum_hours_per_day = frappe.db.get_single_value("Payroll Settings", "minimum_hours_per_day") or 8.0
 		missing_records = []
 
+		employees = [emp_row.employee for emp_row in self.employees]
+		if not employees:
+			return
+
+		# Bulk load employee attributes (joining / relieving dates, name)
+		employee_attrs = {
+			emp.name: emp 
+			for emp in frappe.get_all(
+				"Employee",
+				filters={"name": ["in", employees]},
+				fields=["name", "employee_name", "date_of_joining", "relieving_date"]
+			)
+		}
+
+		# Batch load holidays, leaves, and logged timesheet hours
+		holidays_map = get_employees_holidays(employees, self.start_date, self.end_date)
+		leaves_map = get_employees_leaves(employees, self.start_date, self.end_date)
+		logged_hours_map = get_employees_logged_hours(employees, self.start_date, self.end_date)
+
 		for emp_row in self.employees:
 			employee = emp_row.employee
-			joining_date, relieving_date = frappe.db.get_value("Employee", employee, ["date_of_joining", "relieving_date"])
+			attrs = employee_attrs.get(employee)
+			if not attrs:
+				continue
+
+			joining_date = getdate(attrs.date_of_joining) if attrs.date_of_joining else None
+			relieving_date = getdate(attrs.relieving_date) if attrs.relieving_date else None
 			
+			emp_holidays = holidays_map.get(employee, set())
+			emp_leaves = leaves_map.get(employee, {})
+			emp_logged = logged_hours_map.get(employee, {})
+
 			# Check each date in the period range
-			from frappe.utils import daterange
 			for log_date in daterange(getdate(self.start_date), getdate(self.end_date)):
-				if joining_date and log_date < getdate(joining_date):
+				if joining_date and log_date < joining_date:
 					continue
-				if relieving_date and log_date > getdate(relieving_date):
+				if relieving_date and log_date > relieving_date:
 					continue
 				
-				# Skip holidays and weekends
-				if is_holiday(employee, log_date) or log_date.weekday() in [5, 6]:
+				# Skip holidays
+				if log_date in emp_holidays:
 					continue
 				
 				# Check leave
-				leave_type, is_half_day = get_leave_details(employee, log_date)
-				if leave_type and not is_half_day:
-					continue
-
+				leave_info = emp_leaves.get(log_date)
+				is_half_day = False
+				if leave_info:
+					if not leave_info[1]: # Full leave
+						continue
+					is_half_day = True
+					
 				expected_hrs = minimum_hours_per_day / 2.0 if is_half_day else minimum_hours_per_day
-
-				# Query standard hours logged for this employee on this date
-				logged_hrs = frappe.db.sql("""
-					SELECT 
-						SUM(d.hours)
-					FROM 
-						`tabTimesheet Detail` d
-					INNER JOIN 
-						`tabTimesheet` t ON d.parent = t.name
-					INNER JOIN 
-						`tabActivity Type` act ON d.activity_type = act.name
-					WHERE 
-						t.employee = %(employee)s
-						AND t.docstatus = 1
-						AND d.from_time BETWEEN %(start_date)s AND %(end_date)s
-						AND (act.overtime_type IS NULL OR act.overtime_type = '')
-				""", {
-					"employee": employee,
-					"start_date": str(log_date) + " 00:00:00",
-					"end_date": str(log_date) + " 23:59:59"
-				})[0][0] or 0.0
+				logged_hrs = emp_logged.get(log_date, 0.0)
 
 				if flt(logged_hrs) < expected_hrs:
 					missing_records.append({
 						"employee": employee,
-						"employee_name": frappe.db.get_value("Employee", employee, "employee_name"),
+						"employee_name": attrs.employee_name,
 						"date": log_date,
 						"expected": expected_hrs,
 						"logged": logged_hrs
@@ -99,9 +114,13 @@ class CustomPayrollEntry(PayrollEntry):
 		default_cost_center = frappe.db.get_single_value("Payroll Settings", "internal_default_cost_center")
 		minimum_hours_per_day = frappe.db.get_single_value("Payroll Settings", "minimum_hours_per_day") or 8.0
 
-		# 1. Compile list of overtime salary components from Overtime Types
-		overtime_components = frappe.get_all("Overtime Type", pluck="overtime_salary_component")
-		overtime_components = list(set(overtime_components))
+		# 1. Compile list of overtime salary components and map components to Overtime Types
+		overtime_types_data = frappe.get_all("Overtime Type", fields=["name", "overtime_salary_component"])
+		comp_to_ot_types = {}
+		for ot in overtime_types_data:
+			if ot.overtime_salary_component:
+				comp_to_ot_types.setdefault(ot.overtime_salary_component, []).append(ot.name)
+		overtime_components = list(comp_to_ot_types.keys())
 
 		# 2. Re-map accounts list: Separate non-expense rows (credits, payables, clearings, deductions)
 		non_expense_accounts = []
@@ -125,38 +144,99 @@ class CustomPayrollEntry(PayrollEntry):
 				expense_accounts_set.add(row.get("account"))
 
 		new_debit_accounts = []
-		allocations_to_save = []
 
-		for slip_obj in submitted_slips:
-			slip = frappe.get_doc("Salary Slip", slip_obj if isinstance(slip_obj, str) else slip_obj.name)
+		# Bulk pre-resolve slip metadata and structures to optimize DB queries
+		slips_list = []
+		for s in submitted_slips:
+			slips_list.append(frappe.get_doc("Salary Slip", s if isinstance(s, str) else s.name))
+		
+		employees_list = list(set(s.employee for s in slips_list))
+		
+		# Fetch all Employee details in bulk
+		employees_data = {
+			emp.name: emp
+			for emp in frappe.get_all(
+				"Employee",
+				filters={"name": ["in", employees_list]},
+				fields=["name", "payroll_cost_center", "department", "company"]
+			)
+		}
+		
+		# Fetch Project details in bulk
+		all_projects = frappe.get_all("Project", fields=["name", "cost_center", "department"])
+		project_cc_map = {p.name: p.cost_center for p in all_projects if p.cost_center}
+		project_dept_map = {p.name: p.department for p in all_projects if p.department}
+
+		# Fetch all Departments in bulk
+		dept_names = list(set(emp.department for emp in employees_data.values() if emp.department))
+		project_depts = [p.department for p in all_projects if p.department]
+		all_dept_names = list(set(dept_names + project_depts))
+		
+		departments_data = {}
+		if all_dept_names:
+			departments_data = {
+				d.name: d.payroll_cost_center
+				for d in frappe.get_all("Department", filters={"name": ["in", all_dept_names]}, fields=["name", "payroll_cost_center"])
+				if d.payroll_cost_center
+			}
+
+		# Fetch all timesheet details in bulk
+		ts_details_map = {}
+		if employees_list:
+			TimesheetDetail = frappe.qb.DocType("Timesheet Detail")
+			Timesheet = frappe.qb.DocType("Timesheet")
+			ActivityType = frappe.qb.DocType("Activity Type")
+			query = (
+				frappe.qb.from_(TimesheetDetail)
+				.join(Timesheet)
+				.on(TimesheetDetail.parent == Timesheet.name)
+				.join(ActivityType)
+				.on(TimesheetDetail.activity_type == ActivityType.name)
+				.select(
+					Timesheet.employee, TimesheetDetail.from_time, TimesheetDetail.hours, 
+					TimesheetDetail.project, ActivityType.overtime_type, TimesheetDetail.name.as_("detail_name")
+				)
+				.where(Timesheet.employee.isin(employees_list))
+				.where(Timesheet.docstatus == 1)
+				.where(TimesheetDetail.from_time.between(str(self.start_date) + " 00:00:00", str(self.end_date) + " 23:59:59"))
+			)
+			all_ts_details = query.run(as_dict=True)
+			for d in all_ts_details:
+				ts_details_map.setdefault(d.employee, []).append(d)
+
+		# Fetch all attendance records in bulk for get_attendance_days calculation
+		attendance_map = {}
+		if employees_list:
+			attendances = frappe.get_all(
+				"Attendance",
+				filters={
+					"employee": ["in", employees_list],
+					"docstatus": 1,
+					"attendance_date": ["between", [self.start_date, self.end_date]],
+					"status": ["in", ["Present", "Half Day", "Work From Home"]]
+				},
+				fields=["employee", "attendance_date", "status"]
+			)
+			for att in attendances:
+				attendance_map.setdefault(att.employee, []).append(att)
+
+		for slip in slips_list:
 			employee = slip.employee
 			start_date = slip.start_date
 			end_date = slip.end_date
 
-			# Resolve base cost centers
-			emp_cc = frappe.db.get_value("Employee", employee, "payroll_cost_center")
-			dept = frappe.db.get_value("Employee", employee, "department")
-			dept_cc = frappe.db.get_value("Department", dept, "payroll_cost_center") if dept else None
+			# Resolve base cost centers from bulk-loaded data
+			emp_info = employees_data.get(employee)
+			emp_cc = emp_info.payroll_cost_center if emp_info else None
+			dept = emp_info.department if emp_info else None
+			dept_cc = departments_data.get(dept) if dept else None
 
-			# Fetch timesheet details for this employee and period
-			ts_details = frappe.db.sql("""
-				SELECT 
-					d.hours, d.project, act.overtime_type, d.name as detail_name
-				FROM 
-					`tabTimesheet Detail` d
-				INNER JOIN 
-					`tabTimesheet` t ON d.parent = t.name
-				INNER JOIN 
-					`tabActivity Type` act ON d.activity_type = act.name
-				WHERE 
-					t.employee = %(employee)s
-					AND t.docstatus = 1
-					AND d.from_time BETWEEN %(start_date)s AND %(end_date)s
-			""", {
-				"employee": employee,
-				"start_date": str(start_date) + " 00:00:00",
-				"end_date": str(end_date) + " 23:59:59"
-			}, as_dict=True)
+			# Filter timesheet details in-memory for this employee and period
+			all_emp_details = ts_details_map.get(employee, [])
+			ts_details = [
+				d for d in all_emp_details
+				if getdate(d.from_time) >= getdate(start_date) and getdate(d.from_time) <= getdate(end_date)
+			]
 
 			standard_logs = []
 			overtime_logs = []
@@ -167,8 +247,16 @@ class CustomPayrollEntry(PayrollEntry):
 				else:
 					standard_logs.append(log)
 
-			# Calculate Standard Ratios
-			attendance_days = get_attendance_days(employee, start_date, end_date)
+			# Calculate Standard Ratios using batched attendance
+			emp_atts = attendance_map.get(employee, [])
+			attendance_days = 0.0
+			for att in emp_atts:
+				if getdate(att.attendance_date) >= getdate(start_date) and getdate(att.attendance_date) <= getdate(end_date):
+					if att.status == "Half Day":
+						attendance_days += 0.5
+					else:
+						attendance_days += 1.0
+
 			expected_working_hours = attendance_days * minimum_hours_per_day
 
 			standard_project_hours = {}
@@ -191,19 +279,6 @@ class CustomPayrollEntry(PayrollEntry):
 						standard_ratios[proj] = standard_ratios[proj] / sum_standard_ratios
 					sum_standard_ratios = 1.0
 
-			# Calculate Overtime Ratios
-			overtime_project_hours = {}
-			total_logged_overtime = 0.0
-			for log in overtime_logs:
-				proj = log.project or default_project
-				overtime_project_hours[proj] = overtime_project_hours.get(proj, 0.0) + log.hours
-				total_logged_overtime += log.hours
-
-			overtime_ratios = {}
-			if total_logged_overtime > 0:
-				for proj, hours in overtime_project_hours.items():
-					overtime_ratios[proj] = hours / total_logged_overtime
-
 			# Allocate each Earning component
 			for earning in slip.earnings:
 				comp_name = earning.salary_component
@@ -216,13 +291,35 @@ class CustomPayrollEntry(PayrollEntry):
 					continue
 
 				is_ot = comp_name in overtime_components
-				ratios = overtime_ratios if is_ot else standard_ratios
-				sum_allocated_ratio = 1.0 if is_ot else sum_standard_ratios
+				comp_ot_project_hours = {}
+				
+				if is_ot:
+					# Calculate ratios using only timesheet logs with the matching overtime type
+					matching_ot_types = comp_to_ot_types.get(comp_name, [])
+					comp_ot_logs = [log for log in overtime_logs if log.overtime_type in matching_ot_types]
+					
+					comp_total_logged_ot = 0.0
+					for log in comp_ot_logs:
+						proj = log.project or default_project
+						comp_ot_project_hours[proj] = comp_ot_project_hours.get(proj, 0.0) + log.hours
+						comp_total_logged_ot += log.hours
+						
+					ratios = {}
+					if comp_total_logged_ot > 0:
+						for proj, hours in comp_ot_project_hours.items():
+							ratios[proj] = hours / comp_total_logged_ot
+					
+					sum_allocated_ratio = 1.0
+				else:
+					ratios = standard_ratios
+					sum_allocated_ratio = sum_standard_ratios
 				
 				allocated_rows = []
 				for proj, ratio in ratios.items():
-					proj_cc = frappe.db.get_value("Project", proj, "cost_center") if proj else None
-					resolved_cc = emp_cc or dept_cc or proj_cc or default_cost_center
+					proj_cc = project_cc_map.get(proj) if proj else None
+					proj_dept = project_dept_map.get(proj) if proj else None
+					proj_dept_cc = departments_data.get(proj_dept) if proj_dept else None
+					resolved_cc = emp_cc or proj_dept_cc or proj_cc or dept_cc or default_cost_center
 					
 					if not resolved_cc:
 						frappe.throw(
@@ -238,7 +335,7 @@ class CustomPayrollEntry(PayrollEntry):
 						"ratio": ratio,
 						"amount": allocated_amt,
 						"standard_hours": 0.0 if is_ot else (standard_project_hours.get(proj, 0.0) or 0.0),
-						"overtime_hours": (overtime_project_hours.get(proj, 0.0) or 0.0) if is_ot else 0.0
+						"overtime_hours": (comp_ot_project_hours.get(proj, 0.0) or 0.0) if is_ot else 0.0
 					})
 
 				if not is_ot and sum_allocated_ratio < 1.0:
@@ -273,28 +370,8 @@ class CustomPayrollEntry(PayrollEntry):
 					}
 					new_debit_accounts.append(row)
 
-					alloc_doc = frappe.new_doc("Payroll Cost Allocation")
-					alloc_doc.payroll_entry = self.name
-					alloc_doc.salary_slip = slip.name
-					alloc_doc.employee = employee
-					alloc_doc.salary_component = comp_name
-					alloc_doc.project = item["project"]
-					alloc_doc.cost_center = item["cost_center"]
-					alloc_doc.standard_hours = item["standard_hours"]
-					alloc_doc.overtime_hours = item["overtime_hours"]
-					alloc_doc.allocation_ratio = item["ratio"]
-					alloc_doc.allocated_amount = item["amount"]
-					allocations_to_save.append(alloc_doc)
-
 		final_accounts = non_expense_accounts + new_debit_accounts
 		je = super().make_journal_entry(final_accounts, *args, **kwargs)
-
-		if je:
-			je_name = je if isinstance(je, str) else je.name
-			for alloc in allocations_to_save:
-				alloc.journal_entry = je_name
-				alloc.insert(ignore_permissions=True)
-
 		return je
 
 	def get_submitted_salary_slips(self):

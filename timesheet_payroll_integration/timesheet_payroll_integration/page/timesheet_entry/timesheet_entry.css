@@ -1,0 +1,153 @@
+.tw-app { font-family: Inter, system-ui, sans-serif; color: #2D3748; }
+.layout-side-section { display: none !important; }
+.tabs { display: flex; border-bottom: 2px solid #E2E8F0; margin-bottom: 1.5rem; }
+.tab-btn { padding: 0.75rem 1.5rem; font-weight: 600; cursor: pointer; border-bottom: 2px solid transparent; margin-bottom: -2px; }
+.tab-btn.active { color: #3182CE; border-bottom-color: #3182CE; }
+
+.workspace-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 1.5rem; flex-wrap: wrap; gap: 1rem; }
+.header-left { display: flex; align-items: center; }
+.header-right { display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap; }
+
+.employee-id-badge { background: #EDF2F7; padding: 2px 8px; border-radius: 9999px; font-size: 0.75rem; color: #4A5568; margin-left: 0.5rem; font-weight: 600; }
+
+/* Segmented View Toggles */
+.segmented-control { display: flex; background: #EDF2F7; padding: 3px; border-radius: 8px; }
+.segment-btn { padding: 0.35rem 0.85rem; border-radius: 6px; border: none; font-size: 0.85rem; font-weight: 600; background: transparent; cursor: pointer; color: #4A5568; transition: all 0.2s; }
+.segment-btn.active { background: white; color: #3182CE; box-shadow: 0 1px 3px rgba(0,0,0,0.1); }
+
+/* Date Dropdown Selects */
+.picker-group { display: flex; gap: 0.35rem; }
+.picker-select { border: 1px solid #CBD5E0; border-radius: 6px; padding: 0.35rem 1.75rem 0.35rem 0.75rem; font-size: 0.85rem; font-weight: 600; cursor: pointer; background: white; height: 32px; line-height: 20px; }
+.picker-select:focus { border-color: #3182CE; outline: none; }
+
+/* Arrow & Today Nav buttons */
+.nav-btn-group { display: flex; border: 1px solid #CBD5E0; border-radius: 6px; overflow: hidden; background: white; height: 32px; }
+.nav-arrow-btn { padding: 0.35rem 0.6rem; border: none; cursor: pointer; display: flex; align-items: center; background: white; transition: background 0.15s; }
+.nav-arrow-btn:hover { background: #F7FAFC; }
+.today-btn { padding: 0.35rem 0.85rem; border: none; font-size: 0.85rem; font-weight: 600; background: white; border-left: 1px solid #E2E8F0; border-right: 1px solid #E2E8F0; cursor: pointer; transition: background 0.15s; }
+.today-btn:hover { background: #F7FAFC; }
+
+.period-title-bar { margin-bottom: 1.25rem; display: flex; align-items: center; }
+.period-title { font-size: 1.5rem; font-weight: 800; color: #1A202C; margin: 0; }
+
+.grid-container { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 1rem; }
+.grid-container.week-view { grid-template-columns: repeat(7, 1fr); }
+
+.day-card { border: 1px solid #E2E8F0; border-radius: 8px; padding: 1rem; text-align: center; cursor: pointer; transition: all 0.2s; position: relative; background: white; }
+.day-card:hover { border-color: #CBD5E0; box-shadow: 0 4px 6px -1px rgba(0,0,0,0.1); }
+.day-card.holiday { background: #EBF8FF; border-color: #BEE3F8; }
+.day-card.leave { background: #EDF2F7; border-color: #E2E8F0; cursor: not-allowed; opacity: 0.7; }
+
+.hours-badge { display: inline-block; font-size: 1.25rem; font-weight: 700; color: #4A5568; margin-top: 0.5rem; }
+.status-indicator { font-size: 0.75rem; text-transform: uppercase; font-weight: bold; margin-top: 0.5rem; }
+
+.project-search-dropdown {
+	position: absolute;
+	top: 100%;
+	left: 0;
+	right: 0;
+	background: white;
+	border: 1px solid #CBD5E0;
+	border-radius: 6px;
+	max-height: 200px;
+	overflow-y: auto;
+	z-index: 1010;
+	box-shadow: 0 4px 6px -1px rgba(0,0,0,0.1);
+}
+.search-item {
+	padding: 0.5rem;
+	cursor: pointer;
+	border-bottom: 1px solid #EDF2F7;
+	transition: background 0.15s;
+	text-align: left;
+}
+.search-item:hover {
+	background: #EDF2F7;
+}
+.search-item:last-child {
+	border-bottom: none;
+}
+.search-item-title {
+	font-size: 0.85rem;
+	color: #2D3748;
+}
+.search-item-empty {
+	padding: 0.75rem;
+	color: #718096;
+	font-size: 0.85rem;
+	text-align: center;
+}
+
+.modal-overlay { position: fixed; top: 0; left: 0; right: 0; bottom: 0; background: rgba(0,0,0,0.5); display: flex; align-items: center; justify-content: center; z-index: 1000; }
+.modal-content { background: white; border-radius: 12px; max-width: 700px; width: 90%; padding: 1.5rem; box-shadow: 0 20px 25px -5px rgba(0,0,0,0.1); }
+
+.log-table { width: 100%; border-collapse: collapse; margin-top: 1rem; }
+.log-table th, .log-table td { padding: 0.5rem; text-align: left; border-bottom: 1px solid #E2E8F0; }
+
+.btn { padding: 0.5rem 1rem; font-weight: bold; border-radius: 6px; cursor: pointer; border: none; }
+.btn-primary { background: #3182CE; color: white; }
+.btn-primary:hover { background: #2B6CB0; }
+.btn-secondary { background: #EDF2F7; color: #4A5568; }
+.btn-danger { background: #E53E3E; color: white; }
+.btn-danger:hover { background: #C53030; }
+
+.summary-bar { background: #F7FAFC; border: 1px solid #E2E8F0; padding: 1rem; border-radius: 8px; margin-top: 1.5rem; display: flex; justify-content: space-between; align-items: center; }
+.approvals-list { display: flex; flex-direction: column; gap: 1rem; }
+.approval-card { border: 1px solid #E2E8F0; border-radius: 8px; padding: 1rem; background: white; }
+
+@media (max-width: 768px) {
+	.modal-content {
+		width: 95%;
+		padding: 1rem;
+	}
+	.log-table, .log-table thead, .log-table tbody, .log-table th, .log-table td, .log-table tr {
+		display: block;
+	}
+	.log-table thead {
+		display: none;
+	}
+	.log-table tr {
+		border: 1px solid #E2E8F0;
+		border-radius: 8px;
+		padding: 0.75rem;
+		margin-bottom: 1rem;
+		background: #F7FAFC;
+	}
+	.log-table td {
+		border-bottom: none;
+		padding: 0.25rem 0;
+		display: flex;
+		flex-direction: column;
+	}
+	.log-table td::before {
+		content: attr(data-label);
+		font-weight: bold;
+		font-size: 0.75rem;
+		color: #718096;
+		margin-bottom: 0.25rem;
+	}
+	.log-table input[type="number"].form-control {
+		width: 100% !important;
+	}
+	.modal-actions {
+		flex-direction: column !important;
+		gap: 0.75rem;
+		align-items: stretch !important;
+	}
+	.modal-actions-right {
+		display: flex;
+		flex-direction: column;
+		gap: 0.5rem;
+		width: 100%;
+	}
+	.modal-actions-right button {
+		margin-right: 0 !important;
+		width: 100%;
+	}
+	.modal-actions button {
+		width: 100%;
+	}
+	.grid-container.week-view {
+		grid-template-columns: repeat(auto-fill, minmax(130px, 1fr));
+	}
+}

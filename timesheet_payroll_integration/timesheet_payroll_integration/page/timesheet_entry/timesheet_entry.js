@@ -3,11 +3,22 @@ frappe.pages['timesheet-entry'].on_page_load = function(wrapper) {
 		var page = frappe.ui.make_app_page({
 			parent: wrapper,
 			title: 'Timesheet Workspace',
-			single_column: true
+			single_column: false
 		});
 
-		// Render Vue app
+		// 1. Include Sub-components
+		{% include "timesheet_payroll_integration/timesheet_payroll_integration/page/timesheet_entry/components/daily_logger_modal.js" %}
+		{% include "timesheet_payroll_integration/timesheet_payroll_integration/page/timesheet_entry/components/approval_inbox.js" %}
+		{% include "timesheet_payroll_integration/timesheet_payroll_integration/page/timesheet_entry/components/employee_workspace.js" %}
+
+		// 2. Render Vue app
 		page.vue_app = Vue.createApp({
+			template: frappe.templates['timesheet_entry'],
+			components: {
+				DailyLoggerModal,
+				ApprovalInbox,
+				EmployeeWorkspace
+			},
 			data() {
 				return {
 					loading: true,
@@ -26,6 +37,11 @@ frappe.pages['timesheet-entry'].on_page_load = function(wrapper) {
 					selectedPeriodType: 'week', // or 'month'
 					activeTab: 'employee', // 'employee' or 'approver'
 					
+					// Picker dropdown state
+					pickerMonth: new Date().getMonth(),
+					pickerYear: new Date().getFullYear(),
+					availableYears: [],
+					
 					// Modal daily logger state
 					modalVisible: false,
 					modalDate: '',
@@ -36,7 +52,9 @@ frappe.pages['timesheet-entry'].on_page_load = function(wrapper) {
 					approvingName: '',
 					rejectModalVisible: false,
 					rejectReason: '',
-					rejectTimesheetName: ''
+					rejectTimesheetName: '',
+					rejectActionName: '',
+					hasWorkflow: false
 				};
 			},
 			computed: {
@@ -54,14 +72,82 @@ frappe.pages['timesheet-entry'].on_page_load = function(wrapper) {
 					return frappe.user_roles.includes("HR User") || 
 						   frappe.user_roles.includes("HR Manager") || 
 						   frappe.user_roles.includes("System Manager");
+				},
+				formattedPeriodLabel() {
+					const months = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+					const date = new Date(this.currentDate);
+					if (this.selectedPeriodType === 'month') {
+						return `${months[date.getMonth()]} ${date.getFullYear()}`;
+					} else {
+						if (this.daysInPeriod.length === 0) return '';
+						const start = this.daysInPeriod[0].rawDate;
+						const end = this.daysInPeriod[this.daysInPeriod.length - 1].rawDate;
+						const startMonth = start.toLocaleDateString('en-US', { month: 'short' });
+						const endMonth = end.toLocaleDateString('en-US', { month: 'short' });
+						const startYear = start.getFullYear();
+						const endYear = end.getFullYear();
+						
+						if (startYear !== endYear) {
+							return `${startMonth} ${start.getDate()}, ${startYear} - ${endMonth} ${end.getDate()}, ${endYear}`;
+						} else if (startMonth !== endMonth) {
+							return `${startMonth} ${start.getDate()} - ${endMonth} ${end.getDate()}, ${startYear}`;
+						} else {
+							return `${startMonth} ${start.getDate()} - ${end.getDate()}, ${startYear}`;
+						}
+					}
+				},
+				timesheetWorkflowState() {
+					const logs = this.loggedLogs;
+					if (logs.length === 0) return 'Draft';
+					
+					const hasDraft = logs.some(l => {
+						const state = l.workflow_state || l.status;
+						return state === 'Draft' || !state;
+					});
+					if (hasDraft) {
+						return 'Draft';
+					}
+
+					const activeLogs = logs.filter(l => {
+						const state = l.workflow_state || l.status;
+						return state && state !== 'Draft';
+					});
+					if (activeLogs.length > 0) {
+						return activeLogs[0].workflow_state || activeLogs[0].status;
+					}
+					return 'Draft';
+				},
+				requiredHours() {
+					if (this.daysInPeriod.length === 0) return 0;
+					return this.daysInPeriod.filter(d => !this.isHolidayDate(d.dateStr) && !this.getLeaveType(d.dateStr)).length * this.limits.standard;
+				},
+				isModalEditable() {
+					if (this.modalLogs.length === 0) return true;
+					return this.modalLogs.every(l => {
+						const state = l.workflow_state || l.status;
+						return state === 'Draft' || !state;
+					});
 				}
 			},
 			created() {
-				this.loadData();
-				this.injectStyles();
+				const currentYear = new Date().getFullYear();
+				for (let y = currentYear - 3; y <= currentYear + 3; y++) {
+					this.availableYears.push(y);
+				}
+				this.pickerMonth = this.currentDate.getMonth();
+				this.pickerYear = this.currentDate.getFullYear();
+				
+				this.generatePeriodDays();
+				this.loadTimesheetData();
+				
+				if (this.isManager) {
+					this.loadPendingApprovals();
+				}
 			},
 			watch: {
-				currentDate() {
+				currentDate(newVal) {
+					this.pickerMonth = newVal.getMonth();
+					this.pickerYear = newVal.getFullYear();
 					this.generatePeriodDays();
 					this.loadTimesheetData();
 				},
@@ -71,19 +157,13 @@ frappe.pages['timesheet-entry'].on_page_load = function(wrapper) {
 				}
 			},
 			methods: {
-				loadData() {
-					this.generatePeriodDays();
-					this.loadTimesheetData();
-					if (this.isManager) {
-						this.loadPendingApprovals();
-					}
-				},
 				loadTimesheetData() {
+					if (this.daysInPeriod.length === 0) return;
+					
+					const start = this.daysInPeriod[0].dateStr;
+					const end = this.daysInPeriod[this.daysInPeriod.length - 1].dateStr;
+					
 					this.loading = true;
-					const start = this.daysInPeriod[0]?.dateStr;
-					const end = this.daysInPeriod[this.daysInPeriod.length - 1]?.dateStr;
-					if (!start || !end) return;
-
 					frappe.call({
 						method: 'timesheet_payroll_integration.timesheet_payroll_integration.api.timesheet_api.get_employee_timesheet_data',
 						args: {
@@ -92,18 +172,23 @@ frappe.pages['timesheet-entry'].on_page_load = function(wrapper) {
 						},
 						callback: (r) => {
 							this.loading = false;
-							if (r.message && r.message.employee) {
-								this.employee = r.message.employee;
-								this.employeeName = r.message.employee_name;
-								this.isTimesheetBased = r.message.is_timesheet_based;
-								this.holidays = r.message.holidays;
-								this.leaves = r.message.leaves;
-								this.loggedLogs = r.message.timesheets;
-								this.projects = r.message.projects;
-								this.activities = r.message.activities;
-								this.limits = r.message.limits;
-							} else {
-								frappe.show_alert({message: 'No Employee profile linked to this User.', indicator: 'orange'});
+							if (r.message) {
+								const data = r.message;
+								this.employee = data.employee;
+								this.employeeName = data.employee_name;
+								this.isTimesheetBased = data.is_timesheet_based;
+								this.hasWorkflow = data.has_workflow;
+								this.projects = data.projects || [];
+								this.activities = data.activities || [];
+								this.loggedLogs = data.timesheets || [];
+								this.holidays = data.holidays || [];
+								this.leaves = data.leaves || [];
+								
+								if (data.limits) {
+									this.limits.standard = data.limits.standard || 8.0;
+									this.limits.max = data.limits.max || 12.0;
+									this.limits.minimum = data.limits.minimum || 8.0;
+								}
 							}
 						}
 					});
@@ -119,31 +204,29 @@ frappe.pages['timesheet-entry'].on_page_load = function(wrapper) {
 					});
 				},
 				generatePeriodDays() {
-					const days = [];
 					const date = new Date(this.currentDate);
+					const days = [];
 					
 					if (this.selectedPeriodType === 'week') {
-						// Align to last Monday
-						const day = date.getDay();
-						const diff = date.getDate() - day + (day === 0 ? -6 : 1);
-						date.setDate(diff);
+						const dayOfWeek = date.getDay();
+						const diff = date.getDate() - dayOfWeek;
+						const startOfWeek = new Date(date.setDate(diff));
 						
 						for (let i = 0; i < 7; i++) {
-							const d = new Date(date);
-							d.setDate(date.getDate() + i);
-							days.push(this.formatDayObj(d));
+							const current = new Date(startOfWeek);
+							current.setDate(startOfWeek.getDate() + i);
+							days.push(this.formatDayObj(current));
 						}
 					} else {
-						// Align to full month
 						const year = date.getFullYear();
 						const month = date.getMonth();
-						const firstDay = new Date(year, month, 1);
-						const lastDay = new Date(year, month + 1, 0);
+						const numDays = new Date(year, month + 1, 0).getDate();
 						
-						for (let d = new Date(firstDay); d <= lastDay; d.setDate(d.getDate() + 1)) {
-							days.push(this.formatDayObj(new Date(d)));
+						for (let i = 1; i <= numDays; i++) {
+							days.push(this.formatDayObj(new Date(year, month, i)));
 						}
 					}
+					
 					this.daysInPeriod = days;
 				},
 				formatDayObj(date) {
@@ -160,7 +243,7 @@ frappe.pages['timesheet-entry'].on_page_load = function(wrapper) {
 					};
 				},
 				getDayLogs(dateStr) {
-					return this.loggedLogs.filter(l => l.from_time.startsWith(dateStr));
+					return this.loggedLogs.filter(l => l.from_time && l.from_time.substring(0, 10) === dateStr);
 				},
 				getDayHours(dateStr) {
 					return this.getDayLogs(dateStr).reduce((sum, l) => sum + parseFloat(l.hours || 0), 0);
@@ -172,8 +255,12 @@ frappe.pages['timesheet-entry'].on_page_load = function(wrapper) {
 					}
 					return '';
 				},
+				formatDate(dateStr) {
+					if (!dateStr) return '';
+					return frappe.datetime.str_to_user(dateStr);
+				},
 				isHolidayDate(dateStr) {
-					return this.holidays.includes(dateStr) || pvi_parse_date(dateStr).getDay() === 0 || pvi_parse_date(dateStr).getDay() === 6;
+					return this.holidays.includes(dateStr);
 				},
 				getLeaveType(dateStr) {
 					const date = pvi_parse_date(dateStr);
@@ -181,65 +268,57 @@ frappe.pages['timesheet-entry'].on_page_load = function(wrapper) {
 						const from = pvi_parse_date(leave.from_date);
 						const to = pvi_parse_date(leave.to_date);
 						if (date >= from && date <= to) {
-							if (!leave.half_day || leave.half_day_date === dateStr) {
-								return leave.leave_type + (leave.half_day ? ' (Half Day)' : '');
-							}
+							return leave.is_half_day ? 'Half Day Leave' : leave.leave_type;
 						}
 					}
-					return null;
+					return '';
 				},
-				isOvertimeActivity(activity) {
-					const act = this.activities.find(a => a.name === activity);
-					return !!(act && act.overtime_type);
-				},
-				prevPeriod() {
-					const diff = this.selectedPeriodType === 'week' ? -7 : -30;
-					this.currentDate = new Date(this.currentDate.setDate(this.currentDate.getDate() + diff));
-				},
-				nextPeriod() {
-					const diff = this.selectedPeriodType === 'week' ? 7 : 30;
-					this.currentDate = new Date(this.currentDate.setDate(this.currentDate.getDate() + diff));
+				isOvertimeActivity(actName) {
+					const act = this.activities.find(a => a.name === actName);
+					return act ? !!act.overtime_type : false;
 				},
 				
 				// Modal Logging Methods
 				openDayLogger(day) {
-					const leave = this.getLeaveType(day.dateStr);
+					const dateStr = day && typeof day === 'object' ? day.dateStr : day;
+					if (!dateStr) return;
+
+					const leave = this.getLeaveType(dateStr);
 					if (leave && !leave.includes('Half Day')) {
 						frappe.show_alert({message: 'Cannot log timesheet on a full leave day.', indicator: 'red'});
 						return;
 					}
 					
-					this.modalDate = day.dateStr;
-					const currentLogs = this.getDayLogs(day.dateStr);
+					this.modalDate = dateStr;
+					const currentLogs = this.getDayLogs(dateStr);
 					this.modalLogs = currentLogs.map(l => ({
 						project: l.project,
 						activity_type: l.activity_type,
 						hours: l.hours,
 						description: l.description,
-						date: day.dateStr
+						date: dateStr,
+						workflow_state: l.workflow_state
 					}));
 					if (this.modalLogs.length === 0) {
-						this.addModalRow();
+						this.modalLogs.push({
+							project: '',
+							activity_type: '',
+							hours: 8.0,
+							description: '',
+							date: this.modalDate
+						});
 					}
 					this.modalVisible = true;
 				},
-				addModalRow() {
-					this.modalLogs.push({
-						project: '',
-						activity_type: '',
-						hours: 1.0,
-						description: '',
-						date: this.modalDate
-					});
+				onAddProject(option) {
+					if (!this.projects.some(p => p.name === option.value)) {
+						this.projects.push({ name: option.value, project_name: option.label });
+					}
 				},
-				deleteModalRow(index) {
-					this.modalLogs.splice(index, 1);
-				},
-				saveDailyAllocation() {
-					// Client-side validations
+				saveDailyAllocation(updatedLogs) {
 					let stdHours = 0.0;
 					let totalHours = 0.0;
-					for (let log of this.modalLogs) {
+					for (let log of updatedLogs) {
 						if (!log.project || !log.activity_type || !log.hours) {
 							frappe.msgprint('Please complete all rows before saving.');
 							return;
@@ -260,25 +339,32 @@ frappe.pages['timesheet-entry'].on_page_load = function(wrapper) {
 						return;
 					}
 
-					// Merge other days logs + updated modal logs to build timesheet
 					const start = this.daysInPeriod[0].dateStr;
 					const end = this.daysInPeriod[this.daysInPeriod.length - 1].dateStr;
 					
-					// Re-compile all logged entries except this specific day
-					const otherLogs = this.loggedLogs.filter(l => !l.from_time.startsWith(this.modalDate));
-					const updatedLogs = [
+					const otherLogs = this.loggedLogs.filter(l => 
+						!(l.from_time && l.from_time.substring(0, 10) === this.modalDate) && 
+						(l.workflow_state === 'Draft' || !l.workflow_state)
+					);
+					const allLogs = [
 						...otherLogs.map(l => ({
 							project: l.project,
 							activity_type: l.activity_type,
 							hours: l.hours,
 							description: l.description,
-							date: l.from_time.split(' ')[0]
+							date: l.from_time ? l.from_time.substring(0, 10) : ''
 						})),
-						...this.modalLogs
+						...updatedLogs.map(l => ({
+							project: l.project,
+							activity_type: l.activity_type,
+							hours: l.hours,
+							description: l.description,
+							date: this.modalDate
+						}))
 					];
 
-					const currentLogs = this.loggedLogs;
-					const tsName = (currentLogs.length > 0) ? currentLogs[0].parent : null;
+					const draftLog = this.loggedLogs.find(l => l.workflow_state === 'Draft' || !l.workflow_state);
+					const tsName = draftLog ? draftLog.name : null;
 
 					this.loading = true;
 					frappe.call({
@@ -287,7 +373,7 @@ frappe.pages['timesheet-entry'].on_page_load = function(wrapper) {
 							employee: this.employee,
 							start_date: start,
 							end_date: end,
-							time_logs: JSON.stringify(updatedLogs),
+							time_logs: JSON.stringify(allLogs),
 							timesheet_name: tsName
 						},
 						callback: (r) => {
@@ -301,54 +387,105 @@ frappe.pages['timesheet-entry'].on_page_load = function(wrapper) {
 						}
 					});
 				},
-				submitTimesheet() {
-					// Submit the current weekly/monthly timesheet
+				submitTimesheet(action = null) {
+					if (!action) {
+						action = this.hasWorkflow ? 'Submit for Approval' : 'Submit';
+					}
 					const logs = this.loggedLogs;
 					if (logs.length === 0) {
 						frappe.msgprint('No time logs available to submit.');
 						return;
 					}
-					const tsName = logs[0].parent;
+					let tsName = null;
+					if (action === 'Submit for Approval' || action === 'Submit') {
+						const draftLog = logs.find(l => {
+							const state = l.workflow_state || l.status;
+							return state === 'Draft' || !state;
+						});
+						tsName = draftLog ? draftLog.name : null;
+					} else {
+						const pendingLog = logs.find(l => l.workflow_state === 'Pending Approval');
+						tsName = pendingLog ? pendingLog.name : null;
+					}
+					if (!tsName) {
+						tsName = logs[0].name;
+					}
 					if (!tsName) return;
 
-					frappe.confirm('Are you sure you want to submit this timesheet for approval?', () => {
+					let confirmMsg = 'Are you sure you want to proceed?';
+					if (action === 'Submit for Approval') {
+						confirmMsg = 'Are you sure you want to submit this timesheet for approval?';
+					} else if (action === 'Submit') {
+						confirmMsg = 'Are you sure you want to submit this timesheet?';
+					} else if (action === 'Approve') {
+						confirmMsg = 'Are you sure you want to approve this timesheet?';
+					} else if (action === 'Reject') {
+						confirmMsg = 'Are you sure you want to reject this timesheet?';
+					}
+
+					frappe.confirm(confirmMsg, () => {
 						this.loading = true;
 						frappe.call({
 							method: 'timesheet_payroll_integration.timesheet_payroll_integration.api.timesheet_api.process_approval',
 							args: {
 								timesheet_name: tsName,
-								action: 'Submit for Approval'
+								action: action
 							},
 							callback: (r) => {
 								this.loading = false;
-								frappe.show_alert({message: 'Timesheet submitted successfully.', indicator: 'blue'});
+								let alertMsg = 'Action completed successfully.';
+								if (action === 'Submit for Approval') {
+									alertMsg = 'Timesheet submitted for approval successfully.';
+								} else if (action === 'Submit') {
+									alertMsg = 'Timesheet submitted successfully.';
+								} else if (action === 'Approve') {
+									alertMsg = 'Timesheet approved successfully.';
+								} else if (action === 'Reject') {
+									alertMsg = 'Timesheet rejected successfully.';
+								}
+								frappe.show_alert({message: alertMsg, indicator: 'green'});
 								this.loadTimesheetData();
 							}
 						});
 					});
+				},
+				submitTimesheetForApprovalClick() {
+					if (this.timesheetWorkflowState !== 'Draft') {
+						frappe.msgprint(__('There are no draft timesheets available for submission.'));
+						return;
+					}
+					this.submitTimesheet();
 				},
 				
 				// Approval Dashboard actions
-				approveTimesheet(name) {
-					frappe.confirm(`Approve Timesheet ${name}?`, () => {
-						frappe.call({
-							method: 'timesheet_payroll_integration.timesheet_payroll_integration.api.timesheet_api.process_approval',
-							args: {
-								timesheet_name: name,
-								action: 'Approve'
-							},
-							callback: () => {
-								frappe.show_alert({message: `Timesheet ${name} Approved.`, indicator: 'green'});
-								this.loadPendingApprovals();
-								this.loadTimesheetData();
-							}
+				// Approval Dashboard actions
+				handleInboxAction(name, action) {
+					const a = action.toLowerCase();
+					if (a.includes('reject') || a.includes('deny')) {
+						this.rejectTimesheetName = name;
+						this.rejectActionName = action;
+						this.rejectReason = '';
+						this.rejectModalVisible = true;
+					} else {
+						frappe.confirm(`Are you sure you want to perform action "${action}" on Timesheet ${name}?`, () => {
+							this.loading = true;
+							frappe.call({
+								method: 'timesheet_payroll_integration.timesheet_payroll_integration.api.timesheet_api.process_approval',
+								args: {
+									timesheet_name: name,
+									action: action
+								},
+								callback: (r) => {
+									this.loading = false;
+									if (r.message && r.message.success) {
+										frappe.show_alert({message: `Action "${action}" processed successfully.`, indicator: 'green'});
+										this.loadPendingApprovals();
+										this.loadTimesheetData();
+									}
+								}
+							});
 						});
-					});
-				},
-				openRejectModal(name) {
-					this.rejectTimesheetName = name;
-					this.rejectReason = '';
-					this.rejectModalVisible = true;
+					}
 				},
 				submitRejection() {
 					if (!this.rejectReason) {
@@ -359,212 +496,45 @@ frappe.pages['timesheet-entry'].on_page_load = function(wrapper) {
 						method: 'timesheet_payroll_integration.timesheet_payroll_integration.api.timesheet_api.process_approval',
 						args: {
 							timesheet_name: this.rejectTimesheetName,
-							action: 'Reject',
+							action: this.rejectActionName || 'Reject',
 							comment: this.rejectReason
 						},
 						callback: () => {
 							this.rejectModalVisible = false;
-							frappe.show_alert({message: `Timesheet ${this.rejectTimesheetName} Rejected.`, indicator: 'red'});
+							frappe.show_alert({message: `Timesheet ${this.rejectTimesheetName} rejected successfully.`, indicator: 'red'});
 							this.loadPendingApprovals();
 							this.loadTimesheetData();
 						}
 					});
 				},
 				
-				injectStyles() {
-					const style = document.createElement('style');
-					style.innerHTML = `
-						.tw-app { font-family: Inter, system-ui, sans-serif; color: #2D3748; }
-						.tabs { display: flex; border-bottom: 2px solid #E2E8F0; margin-bottom: 1.5rem; }
-						.tab-btn { padding: 0.75rem 1.5rem; font-weight: 600; cursor: pointer; border-bottom: 2px solid transparent; margin-bottom: -2px; }
-						.tab-btn.active { color: #3182CE; border-bottom-color: #3182CE; }
-						
-						.workspace-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 1.5rem; }
-						.grid-container { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 1rem; }
-						
-						.day-card { border: 1px solid #E2E8F0; border-radius: 8px; padding: 1rem; text-align: center; cursor: pointer; transition: all 0.2s; position: relative; background: white; }
-						.day-card:hover { border-color: #CBD5E0; box-shadow: 0 4px 6px -1px rgba(0,0,0,0.1); }
-						.day-card.holiday { background: #EBF8FF; border-color: #BEE3F8; }
-						.day-card.leave { background: #EDF2F7; border-color: #E2E8F0; cursor: not-allowed; opacity: 0.7; }
-						
-						.hours-badge { display: inline-block; font-size: 1.25rem; font-weight: 700; color: #4A5568; margin-top: 0.5rem; }
-						.status-indicator { font-size: 0.75rem; text-transform: uppercase; font-weight: bold; margin-top: 0.5rem; }
-						
-						.modal-overlay { position: fixed; top: 0; left: 0; right: 0; bottom: 0; background: rgba(0,0,0,0.5); display: flex; align-items: center; justify-content: center; z-index: 1000; }
-						.modal-content { background: white; border-radius: 12px; max-width: 700px; width: 90%; padding: 1.5rem; box-shadow: 0 20px 25px -5px rgba(0,0,0,0.1); }
-						
-						.log-table { width: 100%; border-collapse: collapse; margin-top: 1rem; }
-						.log-table th, .log-table td { padding: 0.5rem; text-align: left; border-bottom: 1px solid #E2E8F0; }
-						
-						.btn { padding: 0.5rem 1rem; font-weight: bold; border-radius: 6px; cursor: pointer; border: none; }
-						.btn-primary { background: #3182CE; color: white; }
-						.btn-primary:hover { background: #2B6CB0; }
-						.btn-secondary { background: #EDF2F7; color: #4A5568; }
-						.btn-danger { background: #E53E3E; color: white; }
-						.btn-danger:hover { background: #C53030; }
-						
-						.summary-bar { background: #F7FAFC; border: 1px solid #E2E8F0; padding: 1rem; border-radius: 8px; margin-top: 1.5rem; display: flex; justify-content: space-between; align-items: center; }
-						.approvals-list { display: flex; flex-direction: column; gap: 1rem; }
-						.approval-card { border: 1px solid #E2E8F0; border-radius: 8px; padding: 1rem; background: white; }
-					`;
-					document.head.appendChild(style);
+				// Period Navigation actions
+				navigatePeriod(direction) {
+					const date = new Date(this.currentDate);
+					if (this.selectedPeriodType === 'week') {
+						date.setDate(date.getDate() + (direction * 7));
+					} else {
+						date.setMonth(date.getMonth() + direction);
+					}
+					this.currentDate = date;
+				},
+				jumpToToday() {
+					this.currentDate = new Date();
+				},
+				setPeriodType(type) {
+					this.selectedPeriodType = type;
+				},
+				onPickerMonthChange(val) {
+					const date = new Date(this.currentDate);
+					date.setMonth(val);
+					this.currentDate = date;
+				},
+				onPickerYearChange(val) {
+					const date = new Date(this.currentDate);
+					date.setFullYear(val);
+					this.currentDate = date;
 				}
-			},
-			template: `
-				<div class="tw-app">
-					<div class="tabs">
-						<div class="tab-btn" :class="{active: activeTab === 'employee'}" @click="activeTab = 'employee'">My Timesheets</div>
-						<div class="tab-btn" v-if="isManager" :class="{active: activeTab === 'approver'}" @click="activeTab = 'approver'">Approvals Inbox</div>
-					</div>
-
-					<!-- Employee Workspace -->
-					<div v-if="activeTab === 'employee'">
-						<div class="workspace-header">
-							<div>
-								<h3 style="margin: 0;">Logging timesheet for: <b>{{ employeeName }} ({{ employee }})</b></h3>
-							</div>
-							<div style="display: flex; gap: 0.5rem; align-items: center;">
-								<button class="btn btn-secondary" @click="prevPeriod()">&lt; Prev</button>
-								<span style="font-weight: bold;">{{ daysInPeriod[0]?.dateStr }} to {{ daysInPeriod[daysInPeriod.length - 1]?.dateStr }}</span>
-								<button class="btn btn-secondary" @click="nextPeriod()">Next &gt;</button>
-								<select v-model="selectedPeriodType" class="form-control" style="width: auto; margin-left: 0.5rem;">
-									<option value="week">Weekly View</option>
-									<option value="month">Monthly View</option>
-								</select>
-							</div>
-						</div>
-
-						<div v-if="loading" style="text-align: center; padding: 3rem;">Loading calendar...</div>
-						<div v-else class="grid-container">
-							<div v-for="day in daysInPeriod" :key="day.dateStr" 
-								 class="day-card" 
-								 :class="{holiday: isHolidayDate(day.dateStr), leave: getLeaveType(day.dateStr)}"
-								 @click="openDayLogger(day)">
-								<div style="font-size: 0.85rem; color: #718096;">{{ day.dayName }}</div>
-								<div style="font-size: 1.5rem; font-weight: bold; margin: 0.25rem 0;">{{ day.dayNum }}</div>
-								
-								<div v-if="getLeaveType(day.dateStr)" style="font-size: 0.75rem; color: #E53E3E; font-weight: bold;">
-									On Leave: {{ getLeaveType(day.dateStr) }}
-								</div>
-								<div v-else-if="isHolidayDate(day.dateStr)" style="font-size: 0.75rem; color: #3182CE; font-weight: bold;">
-									Holiday
-								</div>
-								
-								<div v-if="!getLeaveType(day.dateStr) || getLeaveType(day.dateStr).includes('Half Day')">
-									<div class="hours-badge">{{ getDayHours(day.dateStr) }} hrs</div>
-									<div class="status-indicator" :style="{color: getDayStatus(day.dateStr) === 'Pending Approval' ? '#3182CE' : getDayStatus(day.dateStr) === 'Approved' ? '#38A169' : getDayStatus(day.dateStr) === 'Submitted' ? '#4A5568' : '#D69E2E'}">
-										{{ getDayStatus(day.dateStr) }}
-									</div>
-								</div>
-							</div>
-						</div>
-
-						<div class="summary-bar" v-if="!loading">
-							<div>
-								<span>Total Period Standard Hours: <b>{{ totalStandardHours }}</b> / Required: <b>{{ daysInPeriod.filter(d => !isHolidayDate(d.dateStr) && !getLeaveType(d.dateStr)).length * limits.standard }} hrs</b></span>
-								<span style="margin-left: 1.5rem;">Total Overtime Hours: <b>{{ totalOvertimeHours }} hrs</b></span>
-							</div>
-							<div style="display: flex; gap: 0.5rem;">
-								<button class="btn btn-primary" @click="submitTimesheet()">Submit Timesheet for Approval</button>
-							</div>
-						</div>
-					</div>
-
-					<!-- Approver Workspace -->
-					<div v-if="activeTab === 'approver'">
-						<h3>Pending Approvals Inbox</h3>
-						<div v-if="pendingApprovals.length === 0" style="padding: 2rem; text-align: center; border: 1px dashed #CBD5E0; border-radius: 8px;">
-							No pending timesheets for approval.
-						</div>
-						<div v-else class="approvals-list">
-							<div v-for="ts in pendingApprovals" :key="ts.name" class="approval-card">
-								<div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.5rem;">
-									<h4 style="margin: 0;">{{ ts.employee_name }} ({{ ts.employee }})</h4>
-									<span style="font-size: 0.85rem; color: #718096;">Period: {{ ts.start_date }} to {{ ts.end_date }}</span>
-								</div>
-								<p style="margin: 0.5rem 0;">Total Hours Logged: <b>{{ ts.total_hours }} hrs</b></p>
-								
-								<div style="background: #F7FAFC; padding: 0.5rem; border-radius: 6px; font-size: 0.85rem; margin-bottom: 1rem;">
-									<b>Daily Breakdown:</b>
-									<div v-for="log in ts.logs" :key="log.name" style="margin-top: 0.25rem;">
-										- {{ log.from_time.split(' ')[0] }}: {{ log.project || 'No Project' }} ({{ log.activity_type }}) - {{ log.hours }} hrs: <i>{{ log.description || 'No description' }}</i>
-									</div>
-								</div>
-								
-								<div style="display: flex; gap: 0.5rem;">
-									<button class="btn btn-primary" @click="approveTimesheet(ts.name)">Approve</button>
-									<button class="btn btn-danger" @click="openRejectModal(ts.name)">Reject</button>
-								</div>
-							</div>
-						</div>
-					</div>
-
-					<!-- Daily Logger Modal -->
-					<div class="modal-overlay" v-if="modalVisible">
-						<div class="modal-content">
-							<h3>Manage Allocation for {{ modalDate }}</h3>
-							<table class="log-table">
-								<thead>
-									<tr>
-										<th>Project</th>
-										<th>Activity Type</th>
-										<th>Hours</th>
-										<th>Description</th>
-										<th>Action</th>
-									</tr>
-								</thead>
-								<tbody>
-									<tr v-for="(log, idx) in modalLogs" :key="idx">
-										<td>
-											<select v-model="log.project" class="form-control">
-												<option value="">Select Project</option>
-												<option v-for="p in projects" :key="p.name" :value="p.name">{{ p.project_name }}</option>
-											</select>
-										</td>
-										<td>
-											<select v-model="log.activity_type" class="form-control">
-												<option value="">Select Activity</option>
-												<option v-for="a in activities" :key="a.name" :value="a.name">{{ a.name }}</option>
-											</select>
-										</td>
-										<td>
-											<input type="number" v-model.number="log.hours" class="form-control" style="width: 80px;" min="0.5" step="0.5" />
-										</td>
-										<td>
-											<input type="text" v-model="log.description" class="form-control" placeholder="Optional notes" />
-										</td>
-										<td>
-											<button class="btn btn-danger" @click="deleteModalRow(idx)">Delete</button>
-										</td>
-									</tr>
-								</tbody>
-							</table>
-							<div style="margin-top: 1rem; display: flex; justify-content: space-between; align-items: center;">
-								<button class="btn btn-secondary" @click="addModalRow()">+ Add Row</button>
-								<div>
-									<button class="btn btn-secondary" @click="modalVisible = false" style="margin-right: 0.5rem;">Cancel</button>
-									<button class="btn btn-primary" @click="saveDailyAllocation()">Save Allocation</button>
-								</div>
-							</div>
-						</div>
-					</div>
-
-					<!-- Rejection Modal -->
-					<div class="modal-overlay" v-if="rejectModalVisible">
-						<div class="modal-content" style="max-width: 400px;">
-							<h3>Reject Timesheet {{ rejectTimesheetName }}</h3>
-							<div style="margin-top: 1rem;">
-								<label style="font-weight: bold;">Provide reason for rejection:</label>
-								<textarea v-model="rejectReason" class="form-control" rows="3" style="width: 100%; margin-top: 0.5rem;"></textarea>
-							</div>
-							<div style="margin-top: 1rem; text-align: right;">
-								<button class="btn btn-secondary" @click="rejectModalVisible = false" style="margin-right: 0.5rem;">Cancel</button>
-								<button class="btn btn-danger" @click="submitRejection()">Reject Timesheet</button>
-							</div>
-						</div>
-					</div>
-				</div>
-			`
+			}
 		});
 
 		page.vue_app.mount(page.body[0]);

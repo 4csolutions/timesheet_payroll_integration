@@ -83,13 +83,26 @@ def run_tests():
 		print(f"Submitted Timesheet {ts.name}")
 
 		# 3. Verify Attendance Generation
-		attendance = frappe.db.get_value("Attendance", {"employee": employee, "attendance_date": test_date}, ["name", "status", "working_hours"], as_dict=True)
+		attendance = frappe.db.get_value("Attendance", {"employee": employee, "attendance_date": test_date}, ["name", "status", "working_hours", "overtime_type", "actual_overtime_duration"], as_dict=True)
 		assert attendance is not None, "Attendance record not generated!"
 		assert attendance.status == "Present", f"Attendance status is {attendance.status}, expected 'Present'"
 		assert float(attendance.working_hours) == 10.0, f"Attendance working hours is {attendance.working_hours}, expected 10.0"
-		print(f"PASSED: Attendance generated successfully ({attendance.status}, {attendance.working_hours} hrs)")
+		assert attendance.overtime_type == ot_type, f"Attendance overtime type is {attendance.overtime_type}, expected {ot_type}"
+		assert float(attendance.actual_overtime_duration) == 2.0, f"Attendance overtime duration is {attendance.actual_overtime_duration}, expected 2.0"
+		print(f"PASSED: Attendance generated successfully ({attendance.status}, {attendance.working_hours} hrs, OT Type: {attendance.overtime_type}, OT Duration: {attendance.actual_overtime_duration})")
 
-		# 4. Create Payroll Entry
+		# 4. Create and Submit Overtime Slip (Standard HRMS)
+		ot_slip = frappe.new_doc("Overtime Slip")
+		ot_slip.employee = employee
+		ot_slip.company = company
+		ot_slip.posting_date = test_date
+		ot_slip.start_date = test_date
+		ot_slip.end_date = test_date
+		ot_slip.get_emp_and_overtime_details()
+		ot_slip.submit()
+		print(f"Submitted Overtime Slip {ot_slip.name}")
+
+		# 5. Create Payroll Entry
 		payroll_entry = frappe.new_doc("Payroll Entry")
 		payroll_entry.company = company
 		payroll_entry.payroll_frequency = "Monthly"
@@ -103,7 +116,7 @@ def run_tests():
 		payroll_entry.submit()
 		print(f"Submitted Payroll Entry {payroll_entry.name}")
 
-		# 5. Process Salary Slip (linked to Payroll Entry)
+		# 6. Process Salary Slip (linked to Payroll Entry)
 		salary_slip = frappe.new_doc("Salary Slip")
 		salary_slip.employee = employee
 		salary_slip.company = company
@@ -114,11 +127,11 @@ def run_tests():
 		salary_slip.posting_date = test_date
 		salary_slip.payroll_frequency = "Monthly"
 		
-		# Save to trigger validation & before_validate hooks
+		# Save to trigger validation & calculation
 		salary_slip.save()
 		print(f"Calculated Salary Slip {salary_slip.name}")
 
-		# Verify Overtime Earnings row
+		# Verify Overtime Earnings row (pulled from Additional Salary created by Overtime Slip)
 		ot_component = frappe.db.get_value("Overtime Type", ot_type, "overtime_salary_component")
 		ot_row = None
 		for earning in salary_slip.earnings:
@@ -130,7 +143,7 @@ def run_tests():
 		# 2 hours * base rate (100) * standard multiplier (1.5) = 300
 		expected_amt = 2.0 * 100.0 * 1.5
 		assert float(ot_row.amount) == expected_amt, f"Overtime earning amount is {ot_row.amount}, expected {expected_amt}"
-		print(f"PASSED: Overtime calculation works perfectly (Earning: {ot_row.amount})")
+		print(f"PASSED: Overtime calculation works perfectly via Overtime Slip (Earning: {ot_row.amount})")
 
 		# Submit Salary Slip
 		salary_slip.submit()
@@ -144,16 +157,6 @@ def run_tests():
 		assert je_name is not None, "Journal Entry not generated!"
 		print(f"PASSED: Generated Journal Entry {je_name}")
 
-		# Verify Payroll Cost Allocation records
-		allocations = frappe.get_all(
-			"Payroll Cost Allocation",
-			filters={"payroll_entry": payroll_entry.name},
-			fields=["salary_component", "project", "cost_center", "allocated_amount"]
-		)
-		assert len(allocations) > 0, "No Payroll Cost Allocation records generated!"
-		print("PASSED: Payroll Cost Allocation audit logs created successfully:")
-		for alloc in allocations:
-			print(f" - Component: {alloc.salary_component}, Project: {alloc.project}, Cost Center: {alloc.cost_center}, Amount: {alloc.allocated_amount}")
 
 		print("--- ALL TESTS PASSED SUCCESSFULLY! ---")
 
@@ -172,9 +175,20 @@ def get_default_company():
 def get_payable_account(company):
 	return frappe.db.get_value("Company", company, "default_payroll_payable_account") or "Payroll Payable - " + company
 
+def create_mock_holiday_list():
+	if frappe.db.exists("Holiday List", "Test Empty Holiday List"):
+		return "Test Empty Holiday List"
+	hl = frappe.new_doc("Holiday List")
+	hl.holiday_list_name = "Test Empty Holiday List"
+	hl.from_date = "2020-01-01"
+	hl.to_date = "2030-12-31"
+	hl.insert(ignore_permissions=True)
+	return hl.name
+
 def create_mock_employee(company):
 	existing = frappe.db.get_value("Employee", {"employee_name": "Test Employee"})
 	if existing:
+		frappe.db.set_value("Employee", existing, "holiday_list", create_mock_holiday_list())
 		return existing
 	
 	# Get first active department
@@ -189,6 +203,7 @@ def create_mock_employee(company):
 	emp.date_of_birth = "1990-01-01"
 	emp.date_of_joining = "2020-01-01"
 	emp.status = "Active"
+	emp.holiday_list = create_mock_holiday_list()
 	if dept_name:
 		emp.department = dept_name
 	
@@ -269,6 +284,7 @@ def create_mock_activity_type(ot_type):
 
 def create_mock_salary_structure(company):
 	if frappe.db.exists("Salary Structure", "Test Timesheet Structure"):
+		frappe.db.set_value("Salary Structure", "Test Timesheet Structure", "salary_slip_based_on_timesheet", 0)
 		# Ensure mapping exists anyway
 		comp = frappe.get_doc("Salary Component", "Basic")
 		if not any(row.company == company for row in comp.accounts):
@@ -301,7 +317,7 @@ def create_mock_salary_structure(company):
 	ss = frappe.new_doc("Salary Structure")
 	ss.name = "Test Timesheet Structure"
 	ss.company = company
-	ss.salary_slip_based_on_timesheet = 1
+	ss.salary_slip_based_on_timesheet = 0
 	ss.salary_component = "Basic"
 	ss.payroll_frequency = "Monthly"
 	ss.is_active = "Yes"

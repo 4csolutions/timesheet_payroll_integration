@@ -12,9 +12,6 @@ doc_events = {
 		"validate": "timesheet_payroll_integration.timesheet_payroll_integration.api.timesheet.validate_timesheet",
 		"on_submit": "timesheet_payroll_integration.timesheet_payroll_integration.api.timesheet.on_timesheet_submit",
 		"on_cancel": "timesheet_payroll_integration.timesheet_payroll_integration.api.timesheet.on_timesheet_cancel"
-	},
-	"Salary Slip": {
-		"before_validate": "timesheet_payroll_integration.timesheet_payroll_integration.overrides.salary_slip.calculate_overtime_pay"
 	}
 }
 
@@ -30,6 +27,12 @@ scheduler_events = {
 # -----------------------
 override_doctype_class = {
 	"Payroll Entry": "timesheet_payroll_integration.timesheet_payroll_integration.overrides.payroll_entry.CustomPayrollEntry"
+}
+
+# Doctype JS
+# ----------
+doctype_js = {
+	"Payroll Entry": "public/js/payroll_entry.js"
 }
 
 # App Lifecycle Hooks

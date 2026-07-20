@@ -1,7 +1,12 @@
 import frappe
 from frappe import _
-from frappe.utils import getdate, add_days, today
-from timesheet_payroll_integration.timesheet_payroll_integration.api.timesheet import is_holiday, get_leave_details
+from frappe.utils import getdate, add_days, today, flt
+from timesheet_payroll_integration.timesheet_payroll_integration.api.timesheet import (
+	get_employees_holidays,
+	get_employees_leaves,
+	get_employees_logged_hours,
+	daterange
+)
 
 def send_weekly_timesheet_reminders():
 	"""Scheduler task to send email reminders to employees with missing standard hours in the previous week."""
@@ -22,27 +27,41 @@ def send_weekly_timesheet_reminders():
 	)
 
 	incomplete_employees = []
+	employees_to_check = [emp.name for emp in active_employees if emp.user_id]
+	if not employees_to_check:
+		return
+
+	# Batch load holidays, leaves, and logged timesheet hours
+	holidays_map = get_employees_holidays(employees_to_check, previous_week_start, previous_week_end)
+	leaves_map = get_employees_leaves(employees_to_check, previous_week_start, previous_week_end)
+	logged_hours_map = get_employees_logged_hours(employees_to_check, previous_week_start, previous_week_end)
 
 	for emp in active_employees:
 		if not emp.user_id:
 			continue
 
-		joining_date = emp.date_of_joining
-		relieving_date = emp.relieving_date
+		joining_date = getdate(emp.date_of_joining) if emp.date_of_joining else None
+		relieving_date = getdate(emp.relieving_date) if emp.relieving_date else None
+
+		emp_holidays = holidays_map.get(emp.name, set())
+		emp_leaves = leaves_map.get(emp.name, {})
+		emp_logged = logged_hours_map.get(emp.name, {})
 
 		expected_days = 0
-		from frappe.utils import daterange
 		for log_date in daterange(previous_week_start, previous_week_end):
-			if joining_date and log_date < getdate(joining_date):
+			if joining_date and log_date < joining_date:
 				continue
-			if relieving_date and log_date > getdate(relieving_date):
+			if relieving_date and log_date > relieving_date:
 				continue
-			if is_holiday(emp.name, log_date) or log_date.weekday() in [5, 6]:
+			if log_date in emp_holidays:
 				continue
 			
-			leave_type, is_half_day = get_leave_details(emp.name, log_date)
-			if leave_type and not is_half_day:
-				continue
+			leave_info = emp_leaves.get(log_date)
+			is_half_day = False
+			if leave_info:
+				if not leave_info[1]: # Full leave
+					continue
+				is_half_day = True
 				
 			expected_days += 0.5 if is_half_day else 1.0
 
@@ -50,26 +69,7 @@ def send_weekly_timesheet_reminders():
 		if expected_hours <= 0:
 			continue
 
-		# Sum standard hours logged
-		logged_hours = frappe.db.sql("""
-			SELECT 
-				SUM(d.hours)
-			FROM 
-				`tabTimesheet Detail` d
-			INNER JOIN 
-				`tabTimesheet` t ON d.parent = t.name
-			INNER JOIN 
-				`tabActivity Type` act ON d.activity_type = act.name
-			WHERE 
-				t.employee = %(employee)s
-				AND t.docstatus = 1
-				AND d.from_time BETWEEN %(start_date)s AND %(end_date)s
-				AND (act.overtime_type IS NULL OR act.overtime_type = '')
-		""", {
-			"employee": emp.name,
-			"start_date": str(previous_week_start) + " 00:00:00",
-			"end_date": str(previous_week_end) + " 23:59:59"
-		})[0][0] or 0.0
+		logged_hours = sum(emp_logged.values())
 
 		if flt(logged_hours) < expected_hours:
 			incomplete_employees.append({
@@ -100,8 +100,20 @@ def send_reminder_email(email, name, start, end, expected, logged):
 	frappe.sendmail(recipients=[email], subject=subject, message=body)
 
 def send_summary_report_to_hr(employees, start, end):
-	hr_users = frappe.get_all("User", filters={"enabled": 1}, pluck="email")
-	hr_emails = [email for email in hr_users if "HR Manager" in frappe.get_roles(email)]
+	hr_users_with_role = frappe.get_all(
+		"Has Role",
+		filters={"role": "HR Manager"},
+		pluck="parent"
+	)
+	
+	if not hr_users_with_role:
+		return
+
+	hr_emails = frappe.get_all(
+		"User",
+		filters={"name": ["in", hr_users_with_role], "enabled": 1},
+		pluck="email"
+	)
 	if not hr_emails:
 		return
 
@@ -133,9 +145,3 @@ def send_summary_report_to_hr(employees, start, end):
 		</table>
 	"""
 	frappe.sendmail(recipients=hr_emails, subject=subject, message=body)
-
-def flt(val):
-	try:
-		return float(val or 0)
-	except ValueError:
-		return 0.0

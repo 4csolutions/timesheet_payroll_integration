@@ -2,48 +2,9 @@ import frappe
 from frappe.custom.doctype.custom_field.custom_field import create_custom_fields
 
 def setup_app():
-	create_doctype()
 	create_timesheet_workflow()
 	create_custom_page()
 	create_custom_fields(get_custom_fields())
-
-def create_doctype():
-	if frappe.db.exists("DocType", "Payroll Cost Allocation"):
-		return
-	
-	doc = frappe.get_doc({
-		"doctype": "DocType",
-		"name": "Payroll Cost Allocation",
-		"module": "Timesheet Payroll Integration",
-		"custom": 0,
-		"autoname": "hash",
-		"fields": [
-			{"fieldname": "payroll_entry", "fieldtype": "Link", "label": "Payroll Entry", "options": "Payroll Entry", "in_list_view": 1},
-			{"fieldname": "salary_slip", "fieldtype": "Link", "label": "Salary Slip", "options": "Salary Slip", "in_list_view": 1},
-			{"fieldname": "employee", "fieldtype": "Link", "label": "Employee", "options": "Employee", "in_list_view": 1},
-			{"fieldname": "salary_component", "fieldtype": "Link", "label": "Salary Component", "options": "Salary Component", "in_list_view": 1},
-			{"fieldname": "project", "fieldtype": "Link", "label": "Project", "options": "Project", "in_list_view": 1},
-			{"fieldname": "cost_center", "fieldtype": "Link", "label": "Cost Center", "options": "Cost Center", "in_list_view": 1},
-			{"fieldname": "standard_hours", "fieldtype": "Float", "label": "Standard Hours"},
-			{"fieldname": "overtime_hours", "fieldtype": "Float", "label": "Overtime Hours"},
-			{"fieldname": "allocation_ratio", "fieldtype": "Float", "label": "Allocation Ratio"},
-			{"fieldname": "allocated_amount", "fieldtype": "Currency", "label": "Allocated Amount"},
-			{"fieldname": "source_timesheet_detail", "fieldtype": "Data", "label": "Source Timesheet Detail"},
-			{"fieldname": "journal_entry", "fieldtype": "Link", "label": "Journal Entry", "options": "Journal Entry"}
-		],
-		"permissions": [
-			{
-				"role": "System Manager",
-				"read": 1, "write": 1, "create": 1, "delete": 1, "export": 1, "print": 1, "report": 1
-			},
-			{
-				"role": "HR User",
-				"read": 1, "write": 1, "create": 1, "delete": 1, "export": 1, "print": 1, "report": 1
-			}
-		]
-	})
-	doc.insert()
-	frappe.db.commit()
 
 def create_timesheet_workflow():
 	if frappe.db.exists("Workflow", "Timesheet Workflow"):
@@ -182,6 +143,21 @@ def get_custom_fields():
 				"insert_after": "internal_default_project"
 			}
 		],
+		"Payroll Entry": [
+			{
+				"fieldname": "validate_timesheet",
+				"label": "Validate Timesheets",
+				"fieldtype": "Check",
+				"default": "0",
+				"insert_after": "validate_attendance"
+			},
+			{
+				"fieldname": "timesheet_detail_html",
+				"label": "Timesheet Detail HTML",
+				"fieldtype": "HTML",
+				"insert_after": "attendance_detail_html"
+			}
+		],
 		"Activity Type": [
 			{
 				"fieldname": "overtime_type",
@@ -191,15 +167,7 @@ def get_custom_fields():
 				"insert_after": "billing_rate"
 			}
 		],
-		"Salary Structure": [
-			{
-				"fieldname": "overtime_rate",
-				"label": "Overtime Rate",
-				"fieldtype": "Currency",
-				"default": "0.0",
-				"insert_after": "salary_slip_based_on_timesheet"
-			}
-		],
+
 		"Attendance": [
 			{
 				"fieldname": "attendance_source",

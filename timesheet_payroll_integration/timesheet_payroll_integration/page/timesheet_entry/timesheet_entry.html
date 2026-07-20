@@ -1,0 +1,65 @@
+<div class="tw-app">
+	<div class="tabs">
+		<div class="tab-btn" :class="{active: activeTab === \`employee\`}" @click="activeTab = \`employee\`">My Timesheets</div>
+		<div class="tab-btn" v-if="isManager" :class="{active: activeTab === \`approver\`}" @click="activeTab = \`approver\`">Approvals Inbox</div>
+	</div>
+
+	<!-- Employee Workspace -->
+	<employee-workspace v-if="activeTab === \`employee\`"
+		:loading="loading"
+		:employee="employee"
+		:employee-name="employeeName"
+		:current-date="currentDate"
+		:days-in-period="daysInPeriod"
+		:selected-period-type="selectedPeriodType"
+		:picker-month="pickerMonth"
+		:picker-year="pickerYear"
+		:available-years="availableYears"
+		:total-standard-hours="totalStandardHours"
+		:total-overtime-hours="totalOvertimeHours"
+		:required-hours="requiredHours"
+		:timesheet-workflow-state="timesheetWorkflowState"
+		:formatted-period-label="formattedPeriodLabel"
+		@open-day="openDayLogger"
+		@prev-period="navigatePeriod(-1)"
+		@next-period="navigatePeriod(1)"
+		@today="jumpToToday"
+		@toggle-period="setPeriodType"
+		@change-month="onPickerMonthChange"
+		@change-year="onPickerYearChange"
+		@submit-approval="submitTimesheetForApprovalClick"
+	></employee-workspace>
+
+	<!-- Approver Workspace -->
+	<approval-inbox v-if="activeTab === \`approver\`"
+		:pending-approvals="pendingApprovals"
+		@action="handleInboxAction"
+	></approval-inbox>
+
+	<!-- Daily Logger Modal -->
+	<daily-logger-modal
+		:visible="modalVisible"
+		:date="modalDate"
+		:logs="modalLogs"
+		:projects="projects"
+		:activities="activities"
+		:limits="limits"
+		:is-modal-editable="isModalEditable"
+		@close="modalVisible = false"
+		@save="saveDailyAllocation"
+		@add-project="onAddProject"
+	></daily-logger-modal>
+
+	<!-- Rejection Modal -->
+	<div class="modal-overlay" v-if="rejectModalVisible">
+		<div class="modal-content" style="max-width: 400px;">
+			<h3>Reject Timesheet</h3>
+			<p>Please enter the reason for rejecting this timesheet allocation:</p>
+			<textarea v-model="rejectReason" class="form-control" rows="4" placeholder="Enter rejection reason here..." style="width: 100%; border: 1px solid #CBD5E0; border-radius: 6px; padding: 0.5rem; outline: none; resize: none; margin-bottom: 1rem;"></textarea>
+			<div style="display: flex; justify-content: flex-end; gap: 0.5rem;">
+				<button class="btn btn-secondary" @click="rejectModalVisible = false">Cancel</button>
+				<button class="btn btn-danger" @click="submitRejection()">Confirm Reject</button>
+			</div>
+		</div>
+	</div>
+</div>
