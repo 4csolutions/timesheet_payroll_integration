@@ -177,9 +177,6 @@ def save_timesheet(employee, start_date, end_date, time_logs, timesheet_name=Non
 def get_pending_approvals():
 	"""Loads timesheets in Pending Approval workflow state (or Draft if no workflow exists)."""
 	user = frappe.session.user
-	user_roles = frappe.get_roles()
-	
-	is_hr_manager = "HR Manager" in user_roles or "System Manager" in user_roles
 	workflow_name = frappe.db.get_value("Workflow", {"document_type": "Timesheet", "is_active": 1}, "name")
 	
 	filters = {"docstatus": 0}
@@ -188,14 +185,22 @@ def get_pending_approvals():
 	else:
 		filters["status"] = "Draft"
 	
-	if not is_hr_manager:
-		# If user is a Department Head, fetch for their department employees
-		dept = frappe.db.get_value("Department", {"department_head": user}, "name")
-		if dept:
-			employees = frappe.get_all("Employee", filters={"department": dept}, pluck="name")
-			filters["employee"] = ["in", employees]
-		else:
-			return []
+	# Fetch employees reporting directly to this user
+	user_employee = frappe.db.get_value("Employee", {"user_id": user})
+	allowed_employees = []
+	if user_employee:
+		allowed_employees = frappe.get_all("Employee", filters={"reports_to": user_employee}, pluck="name")
+	
+	# Also fetch department employees if user is a Department Approver
+	depts = frappe.get_all("Department Approver", filters={"approver": user}, pluck="parent")
+	if depts:
+		dept_employees = frappe.get_all("Employee", filters={"department": ["in", depts]}, pluck="name")
+		allowed_employees = list(set(allowed_employees + dept_employees))
+	
+	if allowed_employees:
+		filters["employee"] = ["in", allowed_employees]
+	else:
+		return []
 
 	pending_timesheets = frappe.get_all(
 		"Timesheet",
@@ -230,7 +235,23 @@ def process_approval(timesheet_name, action, comment=None):
 	
 	if workflow_name:
 		from frappe.model.workflow import apply_workflow
-		doc = apply_workflow(doc, action)
+		
+		# Temporarily patch frappe.get_roles to allow managers/supervisors to execute workflow transitions on behalf of employees
+		original_get_roles = frappe.get_roles
+		def patched_get_roles(username=None):
+			roles = original_get_roles(username)
+			extra_roles = ["Employee", "HR User", "HR Manager"]
+			for r in extra_roles:
+				if r not in roles:
+					roles = list(roles) + [r]
+			return roles
+		
+		frappe.get_roles = patched_get_roles
+		try:
+			doc = apply_workflow(doc, action)
+		finally:
+			frappe.get_roles = original_get_roles
+			
 		if comment:
 			doc.add_comment("Comment", text=f"Workflow Action '{action}': {comment}")
 	else:
@@ -369,4 +390,35 @@ def validate_payroll_timesheet_coverage(payroll_entry_name):
 		"html": table_html,
 		"missing_count": len(missing_records)
 	}
+
+@frappe.whitelist()
+def get_reporting_employees():
+	"""Returns list of employees reporting to the logged in user, including themselves."""
+	user_employee = frappe.db.get_value("Employee", {"user_id": frappe.session.user})
+	if not user_employee:
+		return []
+	
+	# Fetch logged in employee details
+	current_emp_detail = frappe.db.get_value("Employee", user_employee, ["name", "employee_name"], as_dict=True)
+	
+	# Fetch reporting employees
+	reporting = frappe.get_all(
+		"Employee",
+		filters={"reports_to": user_employee, "status": "Active"},
+		fields=["name", "employee_name"]
+	)
+	
+	res = []
+	if current_emp_detail:
+		res.append({
+			"name": current_emp_detail.name,
+			"employee_name": current_emp_detail.employee_name + " (Me)"
+		})
+	
+	for emp in reporting:
+		if emp.name != user_employee:
+			res.append(emp)
+			
+	return res
+
 

@@ -54,7 +54,8 @@ frappe.pages['timesheet-entry'].on_page_load = function(wrapper) {
 					rejectReason: '',
 					rejectTimesheetName: '',
 					rejectActionName: '',
-					hasWorkflow: false
+					hasWorkflow: false,
+					reportingEmployees: []
 				};
 			},
 			computed: {
@@ -139,6 +140,7 @@ frappe.pages['timesheet-entry'].on_page_load = function(wrapper) {
 				
 				this.generatePeriodDays();
 				this.loadTimesheetData();
+				this.loadReportingEmployees();
 				
 				if (this.isManager) {
 					this.loadPendingApprovals();
@@ -168,7 +170,8 @@ frappe.pages['timesheet-entry'].on_page_load = function(wrapper) {
 						method: 'timesheet_payroll_integration.timesheet_payroll_integration.api.timesheet_api.get_employee_timesheet_data',
 						args: {
 							start_date: start,
-							end_date: end
+							end_date: end,
+							employee: this.employee || undefined
 						},
 						callback: (r) => {
 							this.loading = false;
@@ -192,6 +195,20 @@ frappe.pages['timesheet-entry'].on_page_load = function(wrapper) {
 							}
 						}
 					});
+				},
+				loadReportingEmployees() {
+					frappe.call({
+						method: 'timesheet_payroll_integration.timesheet_payroll_integration.api.timesheet_api.get_reporting_employees',
+						callback: (r) => {
+							if (r.message) {
+								this.reportingEmployees = r.message;
+							}
+						}
+					});
+				},
+				onEmployeeChange(emp) {
+					this.employee = emp;
+					this.loadTimesheetData();
 				},
 				loadPendingApprovals() {
 					frappe.call({

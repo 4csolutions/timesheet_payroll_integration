@@ -9,6 +9,7 @@
 		:loading="loading"
 		:employee="employee"
 		:employee-name="employeeName"
+		:reporting-employees="reportingEmployees"
 		:current-date="currentDate"
 		:days-in-period="daysInPeriod"
 		:selected-period-type="selectedPeriodType"
@@ -28,6 +29,7 @@
 		@change-month="onPickerMonthChange"
 		@change-year="onPickerYearChange"
 		@submit-approval="submitTimesheetForApprovalClick"
+		@change-employee="onEmployeeChange"
 	></employee-workspace>
 
 	<!-- Approver Workspace -->

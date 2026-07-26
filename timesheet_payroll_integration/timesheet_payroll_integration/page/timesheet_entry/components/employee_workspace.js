@@ -14,15 +14,25 @@ const EmployeeWorkspace = {
 		totalOvertimeHours: Number,
 		requiredHours: Number,
 		timesheetWorkflowState: String,
-		formattedPeriodLabel: String
+		formattedPeriodLabel: String,
+		reportingEmployees: Array
 	},
-	emits: ['open-day', 'prev-period', 'next-period', 'today', 'toggle-period', 'change-month', 'change-year', 'submit-approval'],
+	emits: ['open-day', 'prev-period', 'next-period', 'today', 'toggle-period', 'change-month', 'change-year', 'submit-approval', 'change-employee'],
 	template: `
 		<div>
 			<div class="workspace-header">
-				<div class="header-left">
-					<h2>{{ employeeName }}</h2>
-					<span class="employee-id-badge">{{ employee }}</span>
+				<div class="header-left" style="display: flex; align-items: center; gap: 0.75rem;">
+					<template v-if="reportingEmployees && reportingEmployees.length > 1">
+						<select class="picker-select" style="font-weight: bold; font-size: 1rem; height: 36px; min-width: 320px; line-height: 24px;" :value="employee" @change="$emit('change-employee', $event.target.value)">
+							<option v-for="emp in reportingEmployees" :key="emp.name" :value="emp.name">
+								{{ emp.employee_name }} ({{ emp.name }})
+							</option>
+						</select>
+					</template>
+					<template v-else>
+						<h2>{{ employeeName }}</h2>
+						<span class="employee-id-badge">{{ employee }}</span>
+					</template>
 				</div>
 				<div class="header-right">
 					<!-- View Segment Control -->
