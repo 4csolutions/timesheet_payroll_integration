@@ -1,6 +1,6 @@
 import frappe
 from frappe import _
-from frappe.utils import getdate, today, add_months, add_days
+from frappe.utils import getdate, today, add_months, add_days, flt
 from hrms.utils.holiday_list import get_holiday_list_for_employee
 
 def validate_timesheet(doc, method):
@@ -101,8 +101,8 @@ def validate_daily_limits(doc):
 		}
 
 	# Load limits from settings
-	standard_working_hours = frappe.db.get_single_value("HR Settings", "standard_working_hours") or 8.0
-	max_hours_limit = frappe.db.get_single_value("Payroll Settings", "max_working_hours_against_timesheet")
+	standard_working_hours = flt(frappe.db.get_single_value("HR Settings", "standard_working_hours") or 8.0)
+	max_hours_limit = flt(frappe.db.get_single_value("Payroll Settings", "max_working_hours_against_timesheet") or 0.0)
 
 	dates_to_check = set()
 	for row in doc.time_logs:
@@ -184,8 +184,8 @@ def generate_attendance(doc):
 	if not employee:
 		return
 
-	min_hours_full = frappe.db.get_single_value("Payroll Settings", "min_hours_for_full_day") or 8.0
-	min_hours_half = frappe.db.get_single_value("Payroll Settings", "min_hours_for_half_day") or 4.0
+	min_hours_full = flt(frappe.db.get_single_value("Payroll Settings", "min_hours_for_full_day") or 8.0)
+	min_hours_half = flt(frappe.db.get_single_value("Payroll Settings", "min_hours_for_half_day") or 4.0)
 	auto_submit = frappe.db.get_single_value("Payroll Settings", "auto_submit_attendance")
 	overwrite = frappe.db.get_single_value("Payroll Settings", "overwrite_existing_attendance")
 
@@ -202,9 +202,13 @@ def generate_attendance(doc):
 					daily_overtime[log_date] = [ot_type, 0.0]
 				daily_overtime[log_date][1] += row.hours
 
+	# Fetch holidays in batch for the period range
+	holidays_map = get_employees_holidays([employee], doc.start_date, doc.end_date)
+	emp_holidays = holidays_map.get(employee, set())
+
 	for log_date, hours in daily_hours.items():
 		# 1. Skip holidays
-		if is_holiday(employee, log_date):
+		if log_date in emp_holidays:
 			continue
 
 		# 2. Skip if full-day leave is approved
@@ -243,6 +247,11 @@ def generate_attendance(doc):
 			
 			if att_doc.docstatus == 1:
 				att_doc.cancel()
+				frappe.delete_doc("Attendance", att_doc.name)
+				att_doc = frappe.new_doc("Attendance")
+				att_doc.employee = employee
+				att_doc.attendance_date = log_date
+				att_doc.company = frappe.db.get_value("Employee", employee, "company")
 				
 			att_doc.status = status
 			att_doc.attendance_source = "Timesheet"

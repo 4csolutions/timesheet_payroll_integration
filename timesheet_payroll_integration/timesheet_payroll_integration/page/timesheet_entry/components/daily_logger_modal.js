@@ -6,6 +6,7 @@ const DailyLoggerModal = {
 		logs: Array,
 		projects: Array,
 		activities: Array,
+		extraFields: Array,
 		limits: Object,
 		isModalEditable: Boolean
 	},
@@ -18,7 +19,12 @@ const DailyLoggerModal = {
 			dropdownStyle: {},
 			activeActivitySearchIdx: null,
 			activitySearchQuery: '',
-			activitySearchResults: []
+			activitySearchResults: [],
+			
+			// Dynamic fields search state
+			activeSearchFields: {}, // e.g. { 0: 'task' } -> row 0 active search field is 'task'
+			searchQuery: '',
+			searchResults: []
 		};
 	},
 	template: `
@@ -30,6 +36,7 @@ const DailyLoggerModal = {
 						<thead>
 							<tr>
 								<th>Project</th>
+								<th v-for="field in extraFields" :key="field.fieldname">{{ field.label }}</th>
 								<th>Activity Type</th>
 								<th>Hours</th>
 								<th>Description</th>
@@ -61,6 +68,36 @@ const DailyLoggerModal = {
 										</div>
 									</div>
 								</td>
+								
+								<!-- Dynamic Custom Fields -->
+								<td v-for="field in extraFields" :key="field.fieldname" :data-label="field.label">
+									<template v-if="field.fieldtype === 'Link'">
+										<input type="text" 
+											   class="form-control" 
+											   :placeholder="'Search ' + field.label + '...'" 
+											   :value="activeSearchFields[idx] === field.fieldname ? searchQuery : log[field.fieldname]" 
+											   @focus="onFieldFocus(idx, field, log, $event)" 
+											   @input="onFieldInput(idx, $event.target.value)" 
+											   @blur="onFieldBlur(idx)"
+											   :disabled="!isModalEditable || (field.depends_on && !log[field.depends_on])" />
+										
+										<div class="project-search-dropdown" v-if="activeSearchFields[idx] === field.fieldname && (searchResults.length > 0 || searchQuery)" :style="dropdownStyle">
+											<div v-if="searchResults.length === 0" class="search-item-empty">
+												No results found
+											</div>
+											<div v-for="opt in searchResults" 
+												 :key="opt.value" 
+												 class="search-item" 
+												 @mousedown="selectFieldOption(idx, field.fieldname, opt.value)">
+												<div class="search-item-title"><strong>{{ opt.value }}</strong> - {{ opt.label }}</div>
+											</div>
+										</div>
+									</template>
+									<template v-else>
+										<input type="text" v-model="log[field.fieldname]" class="form-control" :disabled="!isModalEditable" />
+									</template>
+								</td>
+
 								<td data-label="Activity Type">
 									<input type="text" 
 										   class="form-control" 
@@ -135,6 +172,8 @@ const DailyLoggerModal = {
 			this.projectSearchResults = [];
 			this.activeActivitySearchIdx = null;
 			this.activitySearchResults = [];
+			this.activeSearchFields = {};
+			this.searchResults = [];
 		},
 		onProjectInput(idx, val) {
 			this.projectSearchQuery = val;
@@ -213,8 +252,67 @@ const DailyLoggerModal = {
 				}
 			});
 		},
+		onFieldFocus(idx, field, log, event) {
+			this.activeSearchFields[idx] = field.fieldname;
+			this.searchQuery = log[field.fieldname] || '';
+			
+			let filters = {};
+			if (field.depends_on) {
+				filters[field.depends_on] = log[field.depends_on];
+			}
+			
+			this.searchLinkData(field.options, this.searchQuery, filters);
+			if (event && event.target) {
+				const rect = event.target.getBoundingClientRect();
+				this.dropdownStyle = {
+					top: `${rect.bottom}px`,
+					left: `${rect.left}px`,
+					width: `${rect.width}px`
+				};
+			}
+		},
+		onFieldInput(idx, val) {
+			this.searchQuery = val;
+			const field = this.extraFields.find(f => f.fieldname === this.activeSearchFields[idx]);
+			if (field) {
+				let filters = {};
+				if (field.depends_on) {
+					filters[field.depends_on] = this.logs[idx][field.depends_on];
+				}
+				this.searchLinkData(field.options, val, filters);
+			}
+		},
+		onFieldBlur(idx) {
+			setTimeout(() => {
+				if (this.activeSearchFields[idx]) {
+					this.activeSearchFields[idx] = null;
+					this.searchResults = [];
+				}
+			}, 250);
+		},
+		selectFieldOption(idx, fieldname, value) {
+			this.logs[idx][fieldname] = value;
+			this.activeSearchFields[idx] = null;
+			this.searchResults = [];
+			this.searchQuery = '';
+		},
+		searchLinkData(doctype, txt, filters) {
+			frappe.call({
+				method: 'frappe.desk.search.search_link',
+				args: { doctype, txt, filters },
+				callback: (r) => {
+					this.searchResults = r.message || [];
+				}
+			});
+		},
 		addRow() {
-			this.logs.push({ project: '', activity_type: '', hours: 8.0, description: '' });
+			let row = { project: '', activity_type: '', hours: 8.0, description: '' };
+			if (this.extraFields) {
+				for (let f of this.extraFields) {
+					row[f.fieldname] = '';
+				}
+			}
+			this.logs.push(row);
 		},
 		deleteRow(idx) {
 			this.logs.splice(idx, 1);

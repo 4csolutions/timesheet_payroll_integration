@@ -55,7 +55,8 @@ frappe.pages['timesheet-entry'].on_page_load = function(wrapper) {
 					rejectTimesheetName: '',
 					rejectActionName: '',
 					hasWorkflow: false,
-					reportingEmployees: []
+					reportingEmployees: [],
+					extraFields: []
 				};
 			},
 			computed: {
@@ -186,6 +187,7 @@ frappe.pages['timesheet-entry'].on_page_load = function(wrapper) {
 								this.loggedLogs = data.timesheets || [];
 								this.holidays = data.holidays || [];
 								this.leaves = data.leaves || [];
+								this.extraFields = data.extra_fields || [];
 								
 								if (data.limits) {
 									this.limits.standard = data.limits.standard || 8.0;

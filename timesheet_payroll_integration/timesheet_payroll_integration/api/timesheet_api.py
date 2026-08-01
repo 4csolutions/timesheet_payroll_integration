@@ -80,6 +80,14 @@ def get_employee_timesheet_data(start_date, end_date, employee=None):
 	# Get active Timesheet workflow
 	workflow_name = frappe.db.get_value("Workflow", {"document_type": "Timesheet", "is_active": 1}, "name")
 
+	extra_fields = []
+	for hook in frappe.get_hooks("timesheet_entry_fields") or []:
+		if isinstance(hook, str):
+			fields = frappe.get_attr(hook)()
+		else:
+			fields = hook
+		extra_fields.extend(fields)
+
 	return {
 		"employee": employee,
 		"employee_name": frappe.db.get_value("Employee", employee, "employee_name"),
@@ -90,6 +98,7 @@ def get_employee_timesheet_data(start_date, end_date, employee=None):
 		"timesheets": timesheets,
 		"projects": projects,
 		"activities": activities,
+		"extra_fields": extra_fields,
 		"limits": {
 			"standard": frappe.db.get_single_value("HR Settings", "standard_working_hours") or 8.0,
 			"max": frappe.db.get_single_value("Payroll Settings", "max_working_hours_against_timesheet") or 12.0,
@@ -153,7 +162,7 @@ def save_timesheet(employee, start_date, end_date, time_logs, timesheet_name=Non
 		from_time = get_datetime(str(log_date) + " 09:00:00")
 		to_time = add_to_date(from_time, hours=log_hours)
 
-		ts_doc.append("time_logs", {
+		row_doc = ts_doc.append("time_logs", {
 			"project": log.get("project"),
 			"activity_type": log.get("activity_type"),
 			"hours": log_hours,
@@ -161,6 +170,11 @@ def save_timesheet(employee, start_date, end_date, time_logs, timesheet_name=Non
 			"from_time": from_time,
 			"to_time": to_time
 		})
+		
+		detail_meta = frappe.get_meta("Timesheet Detail")
+		for key, val in log.items():
+			if key not in ["project", "activity_type", "hours", "description", "from_time", "to_time"] and detail_meta.has_field(key):
+				row_doc.set(key, val)
 
 	# 3. If no logs remain, delete the draft timesheet
 	if not ts_doc.get("time_logs"):
@@ -236,21 +250,16 @@ def process_approval(timesheet_name, action, comment=None):
 	if workflow_name:
 		from frappe.model.workflow import apply_workflow
 		
-		# Temporarily patch frappe.get_roles to allow managers/supervisors to execute workflow transitions on behalf of employees
-		original_get_roles = frappe.get_roles
-		def patched_get_roles(username=None):
-			roles = original_get_roles(username)
-			extra_roles = ["Employee", "HR User", "HR Manager"]
-			for r in extra_roles:
-				if r not in roles:
-					roles = list(roles) + [r]
-			return roles
-		
-		frappe.get_roles = patched_get_roles
+		# Temporarily add roles to local roles for request scope
+		original_roles = list(frappe.local.roles)
+		extra_roles = ["Employee", "HR User", "HR Manager"]
+		for r in extra_roles:
+			if r not in frappe.local.roles:
+				frappe.local.roles.append(r)
 		try:
 			doc = apply_workflow(doc, action)
 		finally:
-			frappe.get_roles = original_get_roles
+			frappe.local.roles = original_roles
 			
 		if comment:
 			doc.add_comment("Comment", text=f"Workflow Action '{action}': {comment}")

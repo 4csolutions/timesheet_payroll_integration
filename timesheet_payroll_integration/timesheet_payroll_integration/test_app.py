@@ -48,7 +48,7 @@ def run_tests():
 		assign_name = create_mock_salary_structure_assignment(employee, salary_structure)
 
 		# Clear previous attendances and timesheets for test hygiene
-		test_date = getdate(today())
+		test_date = getdate("2026-07-28")
 		frappe.db.delete("Attendance", {"employee": employee, "attendance_date": test_date})
 		frappe.db.delete("Timesheet", {"employee": employee})
 		print(f"Cleared existing timesheets and attendances for employee {employee}")
@@ -213,8 +213,9 @@ def create_mock_employee(company):
 	return emp.name
 
 def create_mock_project():
-	if frappe.db.exists("Project", "Test Project"):
-		return "Test Project"
+	existing = frappe.db.get_value("Project", {"project_name": "Test Project"}, "name")
+	if existing:
+		return existing
 	
 	dept = frappe.get_all("Department", limit=1)
 	dept_name = dept[0].name if dept else None
@@ -238,7 +239,7 @@ def create_mock_overtime_type(company):
 		if not any(row.company == company for row in comp.accounts):
 			comp.append("accounts", {
 				"company": company,
-				"account": frappe.db.get_value("Account", {"account_type": "Expense Account", "company": company, "is_group": 0})
+				"account": frappe.db.get_value("Account", {"root_type": "Expense", "company": company, "is_group": 0})
 			})
 			comp.save()
 		return "Test OT"
@@ -250,7 +251,7 @@ def create_mock_overtime_type(company):
 		comp.type = "Earning"
 		comp.append("accounts", {
 			"company": company,
-			"account": frappe.db.get_value("Account", {"account_type": "Expense Account", "company": company, "is_group": 0})
+			"account": frappe.db.get_value("Account", {"root_type": "Expense", "company": company, "is_group": 0})
 		})
 		comp.insert(ignore_permissions=True)
 	else:
@@ -258,7 +259,7 @@ def create_mock_overtime_type(company):
 		if not any(row.company == company for row in comp.accounts):
 			comp.append("accounts", {
 				"company": company,
-				"account": frappe.db.get_value("Account", {"account_type": "Expense Account", "company": company, "is_group": 0})
+				"account": frappe.db.get_value("Account", {"root_type": "Expense", "company": company, "is_group": 0})
 			})
 			comp.save()
 
@@ -290,7 +291,7 @@ def create_mock_salary_structure(company):
 		if not any(row.company == company for row in comp.accounts):
 			comp.append("accounts", {
 				"company": company,
-				"account": frappe.db.get_value("Account", {"account_type": "Expense Account", "company": company, "is_group": 0})
+				"account": frappe.db.get_value("Account", {"root_type": "Expense", "company": company, "is_group": 0})
 			})
 			comp.save()
 		return "Test Timesheet Structure"
@@ -302,7 +303,7 @@ def create_mock_salary_structure(company):
 		comp.type = "Earning"
 		comp.append("accounts", {
 			"company": company,
-			"account": frappe.db.get_value("Account", {"account_type": "Expense Account", "company": company, "is_group": 0})
+			"account": frappe.db.get_value("Account", {"root_type": "Expense", "company": company, "is_group": 0})
 		})
 		comp.insert(ignore_permissions=True)
 	else:
@@ -310,7 +311,7 @@ def create_mock_salary_structure(company):
 		if not any(row.company == company for row in comp.accounts):
 			comp.append("accounts", {
 				"company": company,
-				"account": frappe.db.get_value("Account", {"account_type": "Expense Account", "company": company, "is_group": 0})
+				"account": frappe.db.get_value("Account", {"root_type": "Expense", "company": company, "is_group": 0})
 			})
 			comp.save()
 
@@ -339,7 +340,7 @@ def create_mock_salary_structure_assignment(employee, structure):
 	assign = frappe.new_doc("Salary Structure Assignment")
 	assign.employee = employee
 	assign.salary_structure = structure
-	assign.from_date = "2020-01-01"
+	assign.from_date = "2026-07-01"
 	assign.base = 50000.0
 	assign.insert(ignore_permissions=True)
 	assign.submit()
