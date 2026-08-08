@@ -8,6 +8,92 @@ class CustomPayrollEntry(PayrollEntry):
 		super().before_submit()
 		self.validate_timesheet_coverage()
 
+	def on_submit(self):
+		super().on_submit()
+		self.lock_timesheets()
+
+	def on_cancel(self):
+		super().on_cancel()
+		self.unlock_timesheets()
+
+	def lock_timesheets(self):
+		"""Transitions all submitted timesheets for this period/employees to 'Payroll Locked' state."""
+		employees = [emp_row.employee for emp_row in self.employees]
+		if not employees:
+			return
+
+		workflow_name = frappe.db.get_value("Workflow", {"document_type": "Timesheet", "is_active": 1}, "name")
+		filters = {
+			"employee": ["in", employees],
+			"docstatus": 1,
+			"start_date": [">=", self.start_date],
+			"end_date": ["<=", self.end_date]
+		}
+		if workflow_name:
+			filters["workflow_state"] = "Approved"
+		else:
+			filters["status"] = "Submitted"
+			
+		timesheets = frappe.get_all("Timesheet", filters=filters, pluck="name")
+		if not timesheets:
+			return
+
+		from frappe.model.workflow import apply_workflow
+		for name in timesheets:
+			doc = frappe.get_doc("Timesheet", name)
+			if workflow_name:
+				original_roles = list(frappe.local.roles) if hasattr(frappe.local, "roles") and frappe.local.roles is not None else frappe.get_roles()
+				if "HR Manager" not in original_roles:
+					if not hasattr(frappe.local, "roles") or frappe.local.roles is None:
+						frappe.local.roles = list(original_roles)
+					frappe.local.roles.append("HR Manager")
+				try:
+					apply_workflow(doc, "Lock Payroll")
+				finally:
+					frappe.local.roles = original_roles
+			else:
+				doc.status = "Payroll Locked"
+				doc.save(ignore_permissions=True)
+
+	def unlock_timesheets(self):
+		"""Transitions timesheets in 'Payroll Locked' back to 'Approved' when payroll is cancelled."""
+		employees = [emp_row.employee for emp_row in self.employees]
+		if not employees:
+			return
+
+		workflow_name = frappe.db.get_value("Workflow", {"document_type": "Timesheet", "is_active": 1}, "name")
+		filters = {
+			"employee": ["in", employees],
+			"docstatus": 1,
+			"start_date": [">=", self.start_date],
+			"end_date": ["<=", self.end_date]
+		}
+		if workflow_name:
+			filters["workflow_state"] = "Payroll Locked"
+		else:
+			filters["status"] = "Payroll Locked"
+			
+		timesheets = frappe.get_all("Timesheet", filters=filters, pluck="name")
+		if not timesheets:
+			return
+
+		from frappe.model.workflow import apply_workflow
+		for name in timesheets:
+			doc = frappe.get_doc("Timesheet", name)
+			if workflow_name:
+				original_roles = list(frappe.local.roles) if hasattr(frappe.local, "roles") and frappe.local.roles is not None else frappe.get_roles()
+				if "HR Manager" not in original_roles:
+					if not hasattr(frappe.local, "roles") or frappe.local.roles is None:
+						frappe.local.roles = list(original_roles)
+					frappe.local.roles.append("HR Manager")
+				try:
+					apply_workflow(doc, "Unlock Payroll")
+				finally:
+					frappe.local.roles = original_roles
+			else:
+				doc.status = "Approved"
+				doc.save(ignore_permissions=True)
+
 	def validate_timesheet_coverage(self):
 		"""Validates timesheet coverage for all employees in the payroll batch before submission."""
 		if not frappe.db.get_single_value("Payroll Settings", "validate_timesheets_during_payroll"):

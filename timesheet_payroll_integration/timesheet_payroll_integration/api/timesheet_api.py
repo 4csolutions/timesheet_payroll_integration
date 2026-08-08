@@ -54,19 +54,43 @@ def get_employee_timesheet_data(start_date, end_date, employee=None):
 	)
 	leaves = query.run(as_dict=True)
 
+	# Get active Timesheet workflow
+	workflow_name = frappe.db.get_value("Workflow", {"document_type": "Timesheet", "is_active": 1}, "name")
+
+	extra_fields = []
+	for hook in frappe.get_hooks("timesheet_entry_fields") or []:
+		if isinstance(hook, str):
+			fields = frappe.get_attr(hook)
+			if callable(fields):
+				fields = fields()
+		else:
+			fields = hook
+		
+		if isinstance(fields, list):
+			extra_fields.extend(fields)
+		elif isinstance(fields, dict):
+			extra_fields.append(fields)
+
 	# Get Timesheets
 	TimesheetDetail = frappe.qb.DocType("Timesheet Detail")
 	Timesheet = frappe.qb.DocType("Timesheet")
+	
+	select_fields = [
+		Timesheet.name, Timesheet.status, Timesheet.workflow_state, 
+		TimesheetDetail.name.as_("detail_name"), TimesheetDetail.from_time, 
+		TimesheetDetail.hours, TimesheetDetail.project, TimesheetDetail.activity_type, 
+		TimesheetDetail.description
+	]
+	for f in extra_fields:
+		fieldname = f.get("fieldname")
+		if fieldname and frappe.db.has_column("Timesheet Detail", fieldname):
+			select_fields.append(getattr(TimesheetDetail, fieldname))
+
 	query = (
 		frappe.qb.from_(TimesheetDetail)
 		.join(Timesheet)
 		.on(TimesheetDetail.parent == Timesheet.name)
-		.select(
-			Timesheet.name, Timesheet.status, Timesheet.workflow_state, 
-			TimesheetDetail.name.as_("detail_name"), TimesheetDetail.from_time, 
-			TimesheetDetail.hours, TimesheetDetail.project, TimesheetDetail.activity_type, 
-			TimesheetDetail.description
-		)
+		.select(*select_fields)
 		.where(Timesheet.employee == employee)
 		.where(Timesheet.docstatus < 2)
 		.where(TimesheetDetail.from_time.between(start_date + " 00:00:00", end_date + " 23:59:59"))
@@ -76,17 +100,6 @@ def get_employee_timesheet_data(start_date, end_date, employee=None):
 	# Get Projects and Activity Types lists
 	projects = frappe.get_all("Project", filters={"status": "Open"}, fields=["name", "project_name"])
 	activities = frappe.get_all("Activity Type", fields=["name", "overtime_type"])
-
-	# Get active Timesheet workflow
-	workflow_name = frappe.db.get_value("Workflow", {"document_type": "Timesheet", "is_active": 1}, "name")
-
-	extra_fields = []
-	for hook in frappe.get_hooks("timesheet_entry_fields") or []:
-		if isinstance(hook, str):
-			fields = frappe.get_attr(hook)()
-		else:
-			fields = hook
-		extra_fields.extend(fields)
 
 	return {
 		"employee": employee,
@@ -250,7 +263,18 @@ def process_approval(timesheet_name, action, comment=None):
 	if workflow_name:
 		from frappe.model.workflow import apply_workflow
 		
+		# Enforce that only the reports_to manager can approve/reject
+		if action in ["Approve", "Reject"]:
+			is_admin = "System Manager" in frappe.get_roles() or "HR Manager" in frappe.get_roles() or frappe.session.user == "Administrator"
+			if not is_admin:
+				reports_to = frappe.db.get_value("Employee", doc.employee, "reports_to")
+				manager_user = frappe.db.get_value("Employee", reports_to, "user_id") if reports_to else None
+				if not manager_user or frappe.session.user != manager_user:
+					frappe.throw(_("Only the manager/approver linked in the Employee master can Approve/Reject this timesheet."))
+		
 		# Temporarily add roles to local roles for request scope
+		if not hasattr(frappe.local, "roles") or frappe.local.roles is None:
+			frappe.local.roles = frappe.get_roles()
 		original_roles = list(frappe.local.roles)
 		extra_roles = ["Employee", "HR User", "HR Manager"]
 		for r in extra_roles:

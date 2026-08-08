@@ -310,14 +310,22 @@ frappe.pages['timesheet-entry'].on_page_load = function(wrapper) {
 					
 					this.modalDate = dateStr;
 					const currentLogs = this.getDayLogs(dateStr);
-					this.modalLogs = currentLogs.map(l => ({
-						project: l.project,
-						activity_type: l.activity_type,
-						hours: l.hours,
-						description: l.description,
-						date: dateStr,
-						workflow_state: l.workflow_state
-					}));
+					this.modalLogs = currentLogs.map(l => {
+						let row = {
+							project: l.project,
+							activity_type: l.activity_type,
+							hours: l.hours,
+							description: l.description,
+							date: dateStr,
+							workflow_state: l.workflow_state
+						};
+						if (this.extraFields) {
+							for (let f of this.extraFields) {
+								row[f.fieldname] = l[f.fieldname];
+							}
+						}
+						return row;
+					});
 					if (this.modalLogs.length === 0) {
 						this.modalLogs.push({
 							project: '',
@@ -366,20 +374,36 @@ frappe.pages['timesheet-entry'].on_page_load = function(wrapper) {
 						(l.workflow_state === 'Draft' || !l.workflow_state)
 					);
 					const allLogs = [
-						...otherLogs.map(l => ({
-							project: l.project,
-							activity_type: l.activity_type,
-							hours: l.hours,
-							description: l.description,
-							date: l.from_time ? l.from_time.substring(0, 10) : ''
-						})),
-						...updatedLogs.map(l => ({
-							project: l.project,
-							activity_type: l.activity_type,
-							hours: l.hours,
-							description: l.description,
-							date: this.modalDate
-						}))
+						...otherLogs.map(l => {
+							let row = {
+								project: l.project,
+								activity_type: l.activity_type,
+								hours: l.hours,
+								description: l.description,
+								date: l.from_time ? l.from_time.substring(0, 10) : ''
+							};
+							if (this.extraFields) {
+								for (let f of this.extraFields) {
+									row[f.fieldname] = l[f.fieldname];
+								}
+							}
+							return row;
+						}),
+						...updatedLogs.map(l => {
+							let row = {
+								project: l.project,
+								activity_type: l.activity_type,
+								hours: l.hours,
+								description: l.description,
+								date: this.modalDate
+							};
+							if (this.extraFields) {
+								for (let f of this.extraFields) {
+									row[f.fieldname] = l[f.fieldname];
+								}
+							}
+							return row;
+						})
 					];
 
 					const draftLog = this.loggedLogs.find(l => l.workflow_state === 'Draft' || !l.workflow_state);

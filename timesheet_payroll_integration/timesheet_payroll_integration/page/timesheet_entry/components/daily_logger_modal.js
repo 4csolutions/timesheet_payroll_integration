@@ -90,6 +90,7 @@ const DailyLoggerModal = {
 												 class="search-item" 
 												 @mousedown="selectFieldOption(idx, field.fieldname, opt.value)">
 												<div class="search-item-title"><strong>{{ opt.value }}</strong> - {{ opt.label }}</div>
+												<div class="search-item-desc" v-if="opt.description" style="font-size: 0.75rem; color: #718096; margin-top: 2px;">{{ opt.description }}</div>
 											</div>
 										</div>
 									</template>
