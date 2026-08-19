@@ -38,15 +38,15 @@ def create_timesheet_workflow():
 	
 	workflow.set("states", [
 		{"state": "Draft", "doc_status": 0, "allow_edit": "Employee", "update_field": "status", "update_value": "Draft"},
-		{"state": "Pending Approval", "doc_status": 0, "allow_edit": "HR User", "update_field": "status", "update_value": "Draft"},
+		{"state": "Pending Approval", "doc_status": 0, "allow_edit": "Employee", "update_field": "status", "update_value": "Draft"},
 		{"state": "Approved", "doc_status": 1, "allow_edit": "HR Manager", "update_field": "status", "update_value": "Approved"},
 		{"state": "Payroll Locked", "doc_status": 1, "allow_edit": "HR Manager", "update_field": "status", "update_value": "Payslip"}
 	])
 
 	workflow.set("transitions", [
 		{"state": "Draft", "action": "Submit for Approval", "next_state": "Pending Approval", "allowed": "Employee"},
-		{"state": "Pending Approval", "action": "Approve", "next_state": "Approved", "allowed": "HR User"},
-		{"state": "Pending Approval", "action": "Reject", "next_state": "Draft", "allowed": "HR User"},
+		{"state": "Pending Approval", "action": "Approve", "next_state": "Approved", "allowed": "Employee"},
+		{"state": "Pending Approval", "action": "Reject", "next_state": "Draft", "allowed": "Employee"},
 		{"state": "Approved", "action": "Lock Payroll", "next_state": "Payroll Locked", "allowed": "HR Manager"},
 		{"state": "Payroll Locked", "action": "Unlock Payroll", "next_state": "Approved", "allowed": "HR Manager"}
 	])

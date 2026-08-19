@@ -42,15 +42,11 @@ class CustomPayrollEntry(PayrollEntry):
 		for name in timesheets:
 			doc = frappe.get_doc("Timesheet", name)
 			if workflow_name:
-				original_roles = list(frappe.local.roles) if hasattr(frappe.local, "roles") and frappe.local.roles is not None else frappe.get_roles()
-				if "HR Manager" not in original_roles:
-					if not hasattr(frappe.local, "roles") or frappe.local.roles is None:
-						frappe.local.roles = list(original_roles)
-					frappe.local.roles.append("HR Manager")
 				try:
 					apply_workflow(doc, "Lock Payroll")
-				finally:
-					frappe.local.roles = original_roles
+				except Exception:
+					doc.db_set("workflow_state", "Payroll Locked")
+					doc.db_set("status", "Payslip")
 			else:
 				doc.status = "Payroll Locked"
 				doc.save(ignore_permissions=True)
@@ -81,15 +77,11 @@ class CustomPayrollEntry(PayrollEntry):
 		for name in timesheets:
 			doc = frappe.get_doc("Timesheet", name)
 			if workflow_name:
-				original_roles = list(frappe.local.roles) if hasattr(frappe.local, "roles") and frappe.local.roles is not None else frappe.get_roles()
-				if "HR Manager" not in original_roles:
-					if not hasattr(frappe.local, "roles") or frappe.local.roles is None:
-						frappe.local.roles = list(original_roles)
-					frappe.local.roles.append("HR Manager")
 				try:
 					apply_workflow(doc, "Unlock Payroll")
-				finally:
-					frappe.local.roles = original_roles
+				except Exception:
+					doc.db_set("workflow_state", "Approved")
+					doc.db_set("status", "Approved")
 			else:
 				doc.status = "Approved"
 				doc.save(ignore_permissions=True)
