@@ -8,6 +8,9 @@ def setup_app():
 	create_custom_fields(get_custom_fields())
 
 def create_timesheet_workflow():
+	if frappe.db.exists("Workflow", "Timesheet Workflow"):
+		return
+
 	# Ensure Workflow States exist in the system
 	states_to_create = ["Draft", "Pending Approval", "Approved", "Submitted", "Payroll Locked"]
 	for s in states_to_create:
@@ -33,38 +36,29 @@ def create_timesheet_workflow():
 		'bool(frappe.db.get_list("Has Role", filters={"parent": frappe.session.user, "role": ["in", ["HR Manager", "System Manager"]]}))'
 	)
 
-	states = [
+	workflow = frappe.new_doc("Workflow")
+	workflow.workflow_name = "Timesheet Workflow"
+	workflow.document_type = "Timesheet"
+	workflow.is_active = 1
+	workflow.override_status = 1
+	workflow.workflow_state_field = "workflow_state"
+	
+	workflow.set("states", [
 		{"state": "Draft", "doc_status": 0, "allow_edit": "Employee", "update_field": "status", "update_value": "Draft"},
 		{"state": "Pending Approval", "doc_status": 0, "allow_edit": "Employee", "update_field": "status", "update_value": "Draft"},
 		{"state": "Approved", "doc_status": 1, "allow_edit": "HR Manager", "update_field": "status", "update_value": "Approved"},
 		{"state": "Payroll Locked", "doc_status": 1, "allow_edit": "HR Manager", "update_field": "status", "update_value": "Payslip"}
-	]
+	])
 
-	transitions = [
+	workflow.set("transitions", [
 		{"state": "Draft", "action": "Submit for Approval", "next_state": "Pending Approval", "allowed": "Employee"},
 		{"state": "Pending Approval", "action": "Approve", "next_state": "Approved", "allowed": "Employee", "condition": approval_condition},
 		{"state": "Pending Approval", "action": "Reject", "next_state": "Draft", "allowed": "Employee", "condition": approval_condition},
 		{"state": "Approved", "action": "Lock Payroll", "next_state": "Payroll Locked", "allowed": "HR Manager"},
 		{"state": "Payroll Locked", "action": "Unlock Payroll", "next_state": "Approved", "allowed": "HR Manager"}
-	]
+	])
 
-	if frappe.db.exists("Workflow", "Timesheet Workflow"):
-		workflow = frappe.get_doc("Workflow", "Timesheet Workflow")
-		workflow.set("states", states)
-		workflow.set("transitions", transitions)
-		workflow.is_active = 1
-		workflow.save(ignore_permissions=True)
-	else:
-		workflow = frappe.new_doc("Workflow")
-		workflow.workflow_name = "Timesheet Workflow"
-		workflow.document_type = "Timesheet"
-		workflow.is_active = 1
-		workflow.override_status = 1
-		workflow.workflow_state_field = "workflow_state"
-		workflow.set("states", states)
-		workflow.set("transitions", transitions)
-		workflow.insert(ignore_permissions=True)
-
+	workflow.insert(ignore_permissions=True)
 	frappe.db.commit()
 
 def create_timesheet_notification():
@@ -158,9 +152,10 @@ def get_custom_fields():
 		"Timesheet": [
 			{
 				"fieldname": "reports_to_user",
-				"label": "Approver / Reports To User",
+				"label": "Approver / Reports To",
 				"fieldtype": "Link",
-				"options": "User",
+				"options": "Employee",
+				"fetch_from": "employee.reports_to",
 				"read_only": 1,
 				"insert_after": "employee_name"
 			}
