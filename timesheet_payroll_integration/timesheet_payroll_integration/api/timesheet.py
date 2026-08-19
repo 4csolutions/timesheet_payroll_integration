@@ -4,10 +4,27 @@ from frappe.utils import getdate, today, add_months, add_days, flt
 from hrms.utils.holiday_list import get_holiday_list_for_employee
 
 def validate_timesheet(doc, method):
+	set_reports_to_user(doc)
 	validate_date_locks(doc)
 	validate_overtime_eligibility(doc)
 	validate_single_overtime_type_per_day(doc)
 	validate_daily_limits(doc)
+	validate_approval_permission_on_change(doc)
+
+def set_reports_to_user(doc):
+	"""Sets reports_to_user field from Employee master for standard Notification recipient routing."""
+	if doc.employee:
+		reports_to = frappe.db.get_value("Employee", doc.employee, "reports_to")
+		if reports_to:
+			doc.reports_to_user = frappe.db.get_value("Employee", reports_to, "user_id")
+		else:
+			doc.reports_to_user = None
+
+def on_timesheet_update(doc, method):
+	"""Triggered on document update to handle workflow approval notifications."""
+	if doc.get("workflow_state") == "Pending Approval":
+		if doc.is_new() or doc.has_value_changed("workflow_state"):
+			send_timesheet_approval_notification(doc)
 
 def on_timesheet_submit(doc, method):
 	generate_attendance(doc)
@@ -428,4 +445,110 @@ def daterange(start_date, end_date):
 	while curr <= end:
 		yield curr
 		curr = getdate(add_days(curr, 1))
+
+def validate_approval_permission_on_change(doc):
+	"""Prevents unauthorized employees from approving or rejecting timesheets from backend form views."""
+	if not doc.get("workflow_state"):
+		return
+
+	if not doc.is_new() and doc.has_value_changed("workflow_state"):
+		old_doc = doc.get_doc_before_save()
+		old_state = old_doc.get("workflow_state") if old_doc else None
+
+		# If transitioning from Pending Approval to Approved or Draft (Rejected)
+		if old_state == "Pending Approval" and doc.workflow_state in ["Approved", "Draft"]:
+			from timesheet_payroll_integration.timesheet_payroll_integration.api.timesheet_api import is_timesheet_approver
+			if not is_timesheet_approver(doc, frappe.session.user):
+				frappe.throw(
+					_("Only the reporting manager, department approver, or HR/System Manager can Approve or Reject this timesheet."),
+					title=_("Approval Not Authorized")
+				)
+
+def send_timesheet_approval_notification(doc):
+	"""Sends an email notification to the approver when a timesheet is submitted for approval."""
+	approver_emails = []
+
+	# 1. Reports to manager's email
+	reports_to = frappe.db.get_value("Employee", doc.employee, "reports_to")
+	if reports_to:
+		manager_user = frappe.db.get_value("Employee", reports_to, "user_id")
+		if manager_user and manager_user != "Administrator":
+			manager_email = frappe.db.get_value("User", manager_user, "email")
+			if manager_email:
+				approver_emails.append(manager_email)
+
+	# 2. Department approver emails
+	dept = frappe.db.get_value("Employee", doc.employee, "department")
+	if dept:
+		dept_approvers = frappe.get_all("Department Approver", filters={"parent": dept}, pluck="approver")
+		for approver in dept_approvers:
+			if approver:
+				email = frappe.db.get_value("User", approver, "email") or approver
+				if email and "@" in email and email not in approver_emails:
+					approver_emails.append(email)
+
+	# 3. Fallback: HR Managers if no direct approver found
+	if not approver_emails:
+		hr_managers = frappe.get_all("Has Role", filters={"role": "HR Manager", "parenttype": "User"}, pluck="parent")
+		for hr_user in hr_managers:
+			email = frappe.db.get_value("User", hr_user, "email")
+			if email and "@" in email and email not in approver_emails:
+				approver_emails.append(email)
+
+	if not approver_emails:
+		return
+
+	site_url = frappe.utils.get_url()
+	desk_link = f"{site_url}/app/timesheet/{doc.name}"
+	portal_link = f"{site_url}/app/timesheet-entry"
+
+	subject = _("Timesheet Approval Request: {0} ({1})").format(doc.employee_name or doc.employee, doc.name)
+	
+	message = f"""
+	<div style="font-family: Arial, sans-serif; line-height: 1.6; color: #333; max-width: 600px;">
+		<h3 style="color: #1e3a8a; margin-top: 0;">Timesheet Pending Approval</h3>
+		<p>A timesheet has been submitted by <strong>{doc.employee_name} ({doc.employee})</strong> for your review and approval.</p>
+		<table style="width: 100%; border-collapse: collapse; margin: 15px 0; background-color: #f9fafb; border-radius: 6px;">
+			<tr>
+				<td style="padding: 10px 14px; border-bottom: 1px solid #e5e7eb; color: #6b7280; width: 40%;"><strong>Timesheet ID:</strong></td>
+				<td style="padding: 10px 14px; border-bottom: 1px solid #e5e7eb;">{doc.name}</td>
+			</tr>
+			<tr>
+				<td style="padding: 10px 14px; border-bottom: 1px solid #e5e7eb; color: #6b7280;"><strong>Employee:</strong></td>
+				<td style="padding: 10px 14px; border-bottom: 1px solid #e5e7eb;">{doc.employee_name} ({doc.employee})</td>
+			</tr>
+			<tr>
+				<td style="padding: 10px 14px; border-bottom: 1px solid #e5e7eb; color: #6b7280;"><strong>Period:</strong></td>
+				<td style="padding: 10px 14px; border-bottom: 1px solid #e5e7eb;">{doc.start_date} to {doc.end_date}</td>
+			</tr>
+			<tr>
+				<td style="padding: 10px 14px; color: #6b7280;"><strong>Total Hours:</strong></td>
+				<td style="padding: 10px 14px;"><strong style="color: #111827;">{doc.total_hours} hrs</strong></td>
+			</tr>
+		</table>
+		<div style="margin: 25px 0 15px 0;">
+			<a href="{desk_link}" style="background-color: #2563eb; color: #ffffff; padding: 10px 20px; text-decoration: none; border-radius: 4px; display: inline-block; font-weight: 600; margin-right: 10px;">
+				Review in Timesheet
+			</a>
+			<a href="{portal_link}" style="background-color: #4b5563; color: #ffffff; padding: 10px 20px; text-decoration: none; border-radius: 4px; display: inline-block; font-weight: 600;">
+				Approval Dashboard
+			</a>
+		</div>
+		<p style="margin-top: 25px; font-size: 12px; color: #9ca3af; border-top: 1px solid #e5e7eb; padding-top: 10px;">
+			This is an automated notification from Frappe HR / Timesheet Payroll Integration.
+		</p>
+	</div>
+	"""
+
+	try:
+		frappe.sendmail(
+			recipients=approver_emails,
+			subject=subject,
+			message=message,
+			reference_doctype="Timesheet",
+			reference_name=doc.name,
+			now=False
+		)
+	except Exception:
+		frappe.log_error(title="Timesheet Approval Email Notification Error")
 

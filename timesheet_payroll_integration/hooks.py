@@ -10,6 +10,7 @@ app_license = "mit"
 doc_events = {
 	"Timesheet": {
 		"validate": "timesheet_payroll_integration.timesheet_payroll_integration.api.timesheet.validate_timesheet",
+		"on_update": "timesheet_payroll_integration.timesheet_payroll_integration.api.timesheet.on_timesheet_update",
 		"on_submit": "timesheet_payroll_integration.timesheet_payroll_integration.api.timesheet.on_timesheet_submit",
 		"on_cancel": "timesheet_payroll_integration.timesheet_payroll_integration.api.timesheet.on_timesheet_cancel"
 	}
