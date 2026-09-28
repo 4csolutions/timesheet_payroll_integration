@@ -32,9 +32,24 @@ def create_timesheet_workflow():
 	approval_condition = (
 		'frappe.session.user == "Administrator" or '
 		'frappe.session.user == frappe.db.get_value("Employee", frappe.db.get_value("Employee", doc.employee, "reports_to"), "user_id") or '
-		'bool(frappe.db.get_list("Department Approver", filters={"parent": frappe.db.get_value("Employee", doc.employee, "department"), "approver": frappe.session.user})) or '
-		'bool(frappe.db.get_list("Has Role", filters={"parent": frappe.session.user, "role": ["in", ["HR Manager", "System Manager"]]}))'
+		'frappe.db.get_list("Department Approver", filters={"parent": frappe.db.get_value("Employee", doc.employee, "department"), "approver": frappe.session.user}) or '
+		'frappe.db.get_list("Has Role", filters={"parent": frappe.session.user, "role": ["in", ["HR Manager", "System Manager"]]})'
 	)
+
+	states = [
+		{"state": "Draft", "doc_status": 0, "allow_edit": "Employee", "update_field": "status", "update_value": "Draft"},
+		{"state": "Pending Approval", "doc_status": 0, "allow_edit": "Employee", "update_field": "status", "update_value": "Draft"},
+		{"state": "Approved", "doc_status": 1, "allow_edit": "HR Manager", "update_field": "status", "update_value": "Approved"},
+		{"state": "Payroll Locked", "doc_status": 1, "allow_edit": "HR Manager", "update_field": "status", "update_value": "Payslip"}
+	]
+
+	transitions = [
+		{"state": "Draft", "action": "Submit for Approval", "next_state": "Pending Approval", "allowed": "Employee"},
+		{"state": "Pending Approval", "action": "Approve", "next_state": "Approved", "allowed": "Employee", "condition": approval_condition},
+		{"state": "Pending Approval", "action": "Reject", "next_state": "Draft", "allowed": "Employee", "condition": approval_condition},
+		{"state": "Approved", "action": "Lock Payroll", "next_state": "Payroll Locked", "allowed": "HR Manager"},
+		{"state": "Payroll Locked", "action": "Unlock Payroll", "next_state": "Approved", "allowed": "HR Manager"}
+	]
 
 	workflow = frappe.new_doc("Workflow")
 	workflow.workflow_name = "Timesheet Workflow"
@@ -42,22 +57,8 @@ def create_timesheet_workflow():
 	workflow.is_active = 1
 	workflow.override_status = 1
 	workflow.workflow_state_field = "workflow_state"
-	
-	workflow.set("states", [
-		{"state": "Draft", "doc_status": 0, "allow_edit": "Employee", "update_field": "status", "update_value": "Draft"},
-		{"state": "Pending Approval", "doc_status": 0, "allow_edit": "Employee", "update_field": "status", "update_value": "Draft"},
-		{"state": "Approved", "doc_status": 1, "allow_edit": "HR Manager", "update_field": "status", "update_value": "Approved"},
-		{"state": "Payroll Locked", "doc_status": 1, "allow_edit": "HR Manager", "update_field": "status", "update_value": "Payslip"}
-	])
-
-	workflow.set("transitions", [
-		{"state": "Draft", "action": "Submit for Approval", "next_state": "Pending Approval", "allowed": "Employee"},
-		{"state": "Pending Approval", "action": "Approve", "next_state": "Approved", "allowed": "Employee", "condition": approval_condition},
-		{"state": "Pending Approval", "action": "Reject", "next_state": "Draft", "allowed": "Employee", "condition": approval_condition},
-		{"state": "Approved", "action": "Lock Payroll", "next_state": "Payroll Locked", "allowed": "HR Manager"},
-		{"state": "Payroll Locked", "action": "Unlock Payroll", "next_state": "Approved", "allowed": "HR Manager"}
-	])
-
+	workflow.set("states", states)
+	workflow.set("transitions", transitions)
 	workflow.insert(ignore_permissions=True)
 	frappe.db.commit()
 
