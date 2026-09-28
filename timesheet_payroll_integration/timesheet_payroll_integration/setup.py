@@ -32,8 +32,8 @@ def create_timesheet_workflow():
 	approval_condition = (
 		'frappe.session.user == "Administrator" or '
 		'frappe.session.user == frappe.db.get_value("Employee", frappe.db.get_value("Employee", doc.employee, "reports_to"), "user_id") or '
-		'frappe.db.get_list("Department Approver", filters={"parent": frappe.db.get_value("Employee", doc.employee, "department"), "approver": frappe.session.user}) or '
-		'frappe.db.get_list("Has Role", filters={"parent": frappe.session.user, "role": ["in", ["HR Manager", "System Manager"]]})'
+		'frappe.db.get_value("Department Approver", {"parent": frappe.db.get_value("Employee", doc.employee, "department"), "approver": frappe.session.user}) or '
+		'frappe.db.get_value("Has Role", {"parent": frappe.session.user, "role": ["in", ["HR Manager", "System Manager"]]})'
 	)
 
 	states = [

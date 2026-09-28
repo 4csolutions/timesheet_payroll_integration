@@ -270,9 +270,12 @@ def get_pending_approvals():
 		
 		if workflow_name:
 			doc = frappe.get_doc("Timesheet", ts.name)
-			transitions = get_transitions(doc)
-			actions = [t.action for t in transitions]
-			ts["transitions"] = actions if actions else ["Approve", "Reject"]
+			try:
+				transitions = get_transitions(doc)
+				actions = [t.action for t in transitions]
+				ts["transitions"] = actions if actions else ["Approve", "Reject"]
+			except Exception:
+				ts["transitions"] = ["Approve", "Reject"]
 		else:
 			ts["transitions"] = ["Approve", "Reject"]
 
