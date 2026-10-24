@@ -61,13 +61,30 @@ frappe.pages['timesheet-entry'].on_page_load = function(wrapper) {
 				};
 			},
 			computed: {
+				currentPeriodLogs() {
+					if (!this.daysInPeriod || this.daysInPeriod.length === 0) return [];
+					const validDates = new Set(this.daysInPeriod.map(d => d.dateStr));
+					const seen = new Set();
+					const filtered = [];
+
+					for (let l of this.loggedLogs) {
+						const dateStr = this.normalizeDate(l.from_time);
+						if (!dateStr || !validDates.has(dateStr)) continue;
+
+						const key = `${dateStr}_${l.project}_${l.activity_type}_${parseFloat(l.hours || 0)}_${(l.description || '').trim()}`;
+						if (seen.has(key)) continue;
+						seen.add(key);
+						filtered.push(l);
+					}
+					return filtered;
+				},
 				totalStandardHours() {
-					return this.loggedLogs
+					return this.currentPeriodLogs
 						.filter(l => !this.isOvertimeActivity(l.activity_type))
 						.reduce((sum, l) => sum + parseFloat(l.hours || 0), 0);
 				},
 				totalOvertimeHours() {
-					return this.loggedLogs
+					return this.currentPeriodLogs
 						.filter(l => this.isOvertimeActivity(l.activity_type))
 						.reduce((sum, l) => sum + parseFloat(l.hours || 0), 0);
 				},

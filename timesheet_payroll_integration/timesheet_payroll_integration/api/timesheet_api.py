@@ -94,8 +94,26 @@ def get_employee_timesheet_data(start_date, end_date, employee=None):
 		.where(Timesheet.employee == employee)
 		.where(Timesheet.docstatus < 2)
 		.where(TimesheetDetail.from_time.between(start_date + " 00:00:00", end_date + " 23:59:59"))
+		.orderby(Timesheet.modified, order=frappe.qb.desc)
 	)
-	timesheets = query.run(as_dict=True)
+	raw_timesheets = query.run(as_dict=True)
+
+	# Deduplicate overlapping draft entries across multiple timesheets for the same date/project/activity
+	seen_log_keys = set()
+	timesheets = []
+	for log in raw_timesheets:
+		from_time_str = str(log.get("from_time") or "").strip().split(" ")[0].split("T")[0]
+		key = (
+			from_time_str,
+			log.get("project") or "",
+			log.get("activity_type") or "",
+			flt(log.get("hours")),
+			(log.get("description") or "").strip()
+		)
+		if key in seen_log_keys:
+			continue
+		seen_log_keys.add(key)
+		timesheets.append(log)
 
 	# Get Projects and Activity Types lists
 	projects = frappe.get_all("Project", filters={"status": "Open"}, fields=["name", "project_name"])
