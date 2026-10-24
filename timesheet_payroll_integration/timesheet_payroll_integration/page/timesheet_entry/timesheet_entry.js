@@ -270,8 +270,12 @@ frappe.pages['timesheet-entry'].on_page_load = function(wrapper) {
 						rawDate: date
 					};
 				},
+				normalizeDate(val) {
+					if (!val) return '';
+					return String(val).trim().split(' ')[0].split('T')[0];
+				},
 				getDayLogs(dateStr) {
-					return this.loggedLogs.filter(l => l.from_time && l.from_time.substring(0, 10) === dateStr);
+					return this.loggedLogs.filter(l => l.from_time && this.normalizeDate(l.from_time) === dateStr);
 				},
 				getDayHours(dateStr) {
 					return this.getDayLogs(dateStr).reduce((sum, l) => sum + parseFloat(l.hours || 0), 0);
@@ -352,6 +356,8 @@ frappe.pages['timesheet-entry'].on_page_load = function(wrapper) {
 					}
 				},
 				saveDailyAllocation(updatedLogs) {
+					if (this.loading) return;
+
 					let stdHours = 0.0;
 					let totalHours = 0.0;
 					let otHoursByType = {};
@@ -401,8 +407,9 @@ frappe.pages['timesheet-entry'].on_page_load = function(wrapper) {
 					const start = this.daysInPeriod[0].dateStr;
 					const end = this.daysInPeriod[this.daysInPeriod.length - 1].dateStr;
 					
+					// Exclude any draft logs matching the current modalDate
 					const otherLogs = this.loggedLogs.filter(l => 
-						!(l.from_time && l.from_time.substring(0, 10) === this.modalDate) && 
+						!(l.from_time && this.normalizeDate(l.from_time) === this.modalDate) && 
 						(l.workflow_state === 'Draft' || !l.workflow_state)
 					);
 					const allLogs = [
@@ -412,7 +419,7 @@ frappe.pages['timesheet-entry'].on_page_load = function(wrapper) {
 								activity_type: l.activity_type,
 								hours: l.hours,
 								description: l.description,
-								date: l.from_time ? l.from_time.substring(0, 10) : ''
+								date: this.normalizeDate(l.from_time) || start
 							};
 							if (this.extraFields) {
 								for (let f of this.extraFields) {

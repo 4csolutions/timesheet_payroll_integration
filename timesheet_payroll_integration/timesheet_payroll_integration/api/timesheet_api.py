@@ -153,52 +153,71 @@ def save_timesheet(employee, start_date, end_date, time_logs, timesheet_name=Non
 			ts_doc = loaded_ts
 			ts_doc.set("time_logs", [])
 
-	if not ts_doc:
-		filters = {
-			"employee": employee,
-			"docstatus": 0,
-			"start_date": [">=", start_date],
-			"end_date": ["<=", end_date]
-		}
-		if workflow_name:
-			filters["workflow_state"] = ["in", ["Draft", "", None]]
-		existing = frappe.get_all("Timesheet", filters=filters, pluck="name")
-		
-		if existing:
-			ts_doc = frappe.get_doc("Timesheet", existing[0])
-			ts_doc.set("time_logs", [])
-		else:
-			if not time_logs:
-				# If new and no time logs, nothing to do/save
-				return {"success": True, "timesheet_name": None, "workflow_state": None, "deleted": True}
-			
-			ts_doc = frappe.new_doc("Timesheet")
-			ts_doc.employee = employee
-			ts_doc.start_date = start_date
-			ts_doc.end_date = end_date
-			ts_doc.company = frappe.db.get_value("Employee", employee, "company")
-			if workflow_name:
-				ts_doc.workflow_state = "Draft"
+	# Find any draft timesheets for this employee within or overlapping the date range
+	filters = {
+		"employee": employee,
+		"docstatus": 0,
+		"start_date": ["<=", end_date],
+		"end_date": [">=", start_date]
+	}
+	if workflow_name:
+		filters["workflow_state"] = ["in", ["Draft", "", None]]
+	existing = frappe.get_all("Timesheet", filters=filters, pluck="name")
+	
+	if not ts_doc and existing:
+		ts_doc = frappe.get_doc("Timesheet", existing[0])
+		ts_doc.set("time_logs", [])
 
-	# 2. Append Logs and Calculate Datetime Boundaries
+	# If there are duplicate/orphaned other draft timesheets in this period, clean them up
+	if ts_doc and existing:
+		for other_ts in existing:
+			if other_ts != ts_doc.name:
+				frappe.delete_doc("Timesheet", other_ts, ignore_permissions=True, force=True)
+
+	if not ts_doc:
+		if not time_logs:
+			# If new and no time logs, nothing to do/save
+			return {"success": True, "timesheet_name": None, "workflow_state": None, "deleted": True}
+		
+		ts_doc = frappe.new_doc("Timesheet")
+		ts_doc.employee = employee
+		ts_doc.start_date = start_date
+		ts_doc.end_date = end_date
+		ts_doc.company = frappe.db.get_value("Employee", employee, "company")
+		if workflow_name:
+			ts_doc.workflow_state = "Draft"
+
+	# 2. Append Logs and Calculate Datetime Boundaries (with deduplication)
+	seen_entries = set()
+	detail_meta = frappe.get_meta("Timesheet Detail")
+
 	for log in time_logs:
 		log_hours = flt(log.get("hours"))
-		log_date = log.get("date") or start_date
+		raw_date = log.get("date") or start_date
+		log_date = str(raw_date).strip().split(" ")[0].split("T")[0]
+		project = log.get("project") or ""
+		activity_type = log.get("activity_type") or ""
+
+		# Deduplicate accidental identical entries within the payload
+		dedup_key = (log_date, project, activity_type, log_hours, log.get("description") or "")
+		if dedup_key in seen_entries:
+			continue
+		seen_entries.add(dedup_key)
+
 		from_time = get_datetime(str(log_date) + " 09:00:00")
 		to_time = add_to_date(from_time, hours=log_hours)
 
 		row_doc = ts_doc.append("time_logs", {
-			"project": log.get("project"),
-			"activity_type": log.get("activity_type"),
+			"project": project,
+			"activity_type": activity_type,
 			"hours": log_hours,
 			"description": log.get("description"),
 			"from_time": from_time,
 			"to_time": to_time
 		})
 		
-		detail_meta = frappe.get_meta("Timesheet Detail")
 		for key, val in log.items():
-			if key not in ["project", "activity_type", "hours", "description", "from_time", "to_time"] and detail_meta.has_field(key):
+			if key not in ["project", "activity_type", "hours", "description", "from_time", "to_time", "date"] and detail_meta.has_field(key):
 				row_doc.set(key, val)
 
 	# 3. If no logs remain, delete the draft timesheet

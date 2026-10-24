@@ -8,7 +8,8 @@ const DailyLoggerModal = {
 		activities: Array,
 		extraFields: Array,
 		limits: Object,
-		isModalEditable: Boolean
+		isModalEditable: Boolean,
+		loading: Boolean
 	},
 	emits: ['close', 'save', 'add-project'],
 	data() {
@@ -138,8 +139,10 @@ const DailyLoggerModal = {
 					<button class="btn btn-secondary" @click="addRow()" v-if="isModalEditable">+ Add Row</button>
 					<div v-else></div>
 					<div class="modal-actions-right">
-						<button class="btn btn-secondary" @click="$emit('close')" style="margin-right: 0.5rem;">{{ isModalEditable ? 'Cancel' : 'Close' }}</button>
-						<button class="btn btn-primary" @click="$emit('save', logs)" v-if="isModalEditable">Save Allocation</button>
+						<button class="btn btn-secondary" :disabled="loading" @click="$emit('close')" style="margin-right: 0.5rem;">{{ isModalEditable ? 'Cancel' : 'Close' }}</button>
+						<button class="btn btn-primary" :disabled="loading || !isModalEditable" @click="!loading && $emit('save', logs)" v-if="isModalEditable">
+							{{ loading ? 'Saving...' : 'Save Allocation' }}
+						</button>
 					</div>
 				</div>
 			</div>
