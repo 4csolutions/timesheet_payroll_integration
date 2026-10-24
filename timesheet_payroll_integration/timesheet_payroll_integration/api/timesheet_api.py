@@ -112,6 +112,7 @@ def get_employee_timesheet_data(start_date, end_date, employee=None):
 		"projects": projects,
 		"activities": activities,
 		"extra_fields": extra_fields,
+		"can_approve": can_user_approve_timesheets(),
 		"limits": {
 			"standard": frappe.db.get_single_value("HR Settings", "standard_working_hours") or 8.0,
 			"max": frappe.db.get_single_value("Payroll Settings", "max_working_hours_against_timesheet") or 12.0,
@@ -200,24 +201,50 @@ def save_timesheet(employee, start_date, end_date, time_logs, timesheet_name=Non
 	frappe.db.commit()
 	return {"success": True, "timesheet_name": ts_doc.name, "workflow_state": ts_doc.workflow_state if workflow_name else ts_doc.status}
 
-def is_timesheet_approver(doc, user):
+def is_timesheet_approver(doc, user=None):
 	"""Check if the user is authorized to approve/reject this timesheet."""
-	user_roles = frappe.get_roles(user)
-	if "System Manager" in user_roles or "HR Manager" in user_roles or user == "Administrator":
+	user = user or frappe.session.user
+	if user == "Administrator":
 		return True
 
-	# 1. Direct reports_to manager
+	# 1. Role-based: HR Manager, System Manager, Projects Manager
+	user_roles = frappe.get_roles(user)
+	if any(role in user_roles for role in ["HR Manager", "System Manager", "Projects Manager"]):
+		return True
+
+	# 2. Direct reports_to manager
 	reports_to = frappe.db.get_value("Employee", doc.employee, "reports_to")
 	if reports_to:
 		manager_user = frappe.db.get_value("Employee", reports_to, "user_id")
 		if manager_user and manager_user == user:
 			return True
 
-	# 2. Department Approver
-	dept = frappe.db.get_value("Employee", doc.employee, "department")
+	# 3. Department Approver
+	dept = doc.get("department") or frappe.db.get_value("Employee", doc.employee, "department")
 	if dept:
 		if frappe.db.exists("Department Approver", {"parent": dept, "approver": user}):
 			return True
+
+	return False
+
+def can_user_approve_timesheets(user=None):
+	"""Check if the user has any approver authority (roles, reporting employees, or department approver)."""
+	user = user or frappe.session.user
+	if user == "Administrator":
+		return True
+
+	user_roles = frappe.get_roles(user)
+	if any(role in user_roles for role in ["HR Manager", "System Manager", "Projects Manager"]):
+		return True
+
+	# Check if user is a manager to any employee
+	user_employee = frappe.db.get_value("Employee", {"user_id": user})
+	if user_employee and frappe.db.exists("Employee", {"reports_to": user_employee, "status": "Active"}):
+		return True
+
+	# Check if user is a department approver
+	if frappe.db.exists("Department Approver", {"approver": user}):
+		return True
 
 	return False
 
@@ -233,7 +260,8 @@ def get_pending_approvals():
 	else:
 		filters["status"] = "Draft"
 	
-	is_admin = "System Manager" in frappe.get_roles() or "HR Manager" in frappe.get_roles() or user == "Administrator"
+	user_roles = frappe.get_roles(user)
+	is_admin = user == "Administrator" or any(role in user_roles for role in ["System Manager", "HR Manager", "Projects Manager"])
 	
 	# Fetch employees reporting directly to this user
 	user_employee = frappe.db.get_value("Employee", {"user_id": user})

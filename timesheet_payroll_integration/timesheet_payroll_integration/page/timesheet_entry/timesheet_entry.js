@@ -55,6 +55,7 @@ frappe.pages['timesheet-entry'].on_page_load = function(wrapper) {
 					rejectTimesheetName: '',
 					rejectActionName: '',
 					hasWorkflow: false,
+					canApprove: false,
 					reportingEmployees: [],
 					extraFields: []
 				};
@@ -71,9 +72,12 @@ frappe.pages['timesheet-entry'].on_page_load = function(wrapper) {
 						.reduce((sum, l) => sum + parseFloat(l.hours || 0), 0);
 				},
 				isManager() {
-					return frappe.user_roles.includes("HR User") || 
+					return this.canApprove ||
+						   frappe.session.user === "Administrator" ||
 						   frappe.user_roles.includes("HR Manager") || 
-						   frappe.user_roles.includes("System Manager");
+						   frappe.user_roles.includes("System Manager") ||
+						   frappe.user_roles.includes("Projects Manager") ||
+						   (this.reportingEmployees && this.reportingEmployees.length > 1);
 				},
 				formattedPeriodLabel() {
 					const months = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
@@ -182,12 +186,17 @@ frappe.pages['timesheet-entry'].on_page_load = function(wrapper) {
 								this.employeeName = data.employee_name;
 								this.isTimesheetBased = data.is_timesheet_based;
 								this.hasWorkflow = data.has_workflow;
+								this.canApprove = Boolean(data.can_approve);
 								this.projects = data.projects || [];
 								this.activities = data.activities || [];
 								this.loggedLogs = data.timesheets || [];
 								this.holidays = data.holidays || [];
 								this.leaves = data.leaves || [];
 								this.extraFields = data.extra_fields || [];
+
+								if (this.canApprove && (!this.pendingApprovals || this.pendingApprovals.length === 0)) {
+									this.loadPendingApprovals();
+								}
 								
 								if (data.limits) {
 									this.limits.standard = data.limits.standard || 8.0;
