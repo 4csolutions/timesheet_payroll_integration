@@ -354,15 +354,29 @@ frappe.pages['timesheet-entry'].on_page_load = function(wrapper) {
 				saveDailyAllocation(updatedLogs) {
 					let stdHours = 0.0;
 					let totalHours = 0.0;
+					let otHoursByType = {};
+
 					for (let log of updatedLogs) {
 						if (!log.project || !log.activity_type || !log.hours) {
 							frappe.msgprint('Please complete all rows before saving.');
 							return;
 						}
-						const isOt = this.isOvertimeActivity(log.activity_type);
-						totalHours += parseFloat(log.hours);
+						const act = this.activities.find(a => a.name === log.activity_type);
+						const isOt = act ? !!act.overtime_type : false;
+						const hours = parseFloat(log.hours || 0);
+						totalHours += hours;
+
 						if (!isOt) {
-							stdHours += parseFloat(log.hours);
+							stdHours += hours;
+						} else {
+							const otType = act.overtime_type;
+							if (!otHoursByType[otType]) {
+								otHoursByType[otType] = {
+									hours: 0,
+									maxAllowed: parseFloat(act.max_ot_hours || 0)
+								};
+							}
+							otHoursByType[otType].hours += hours;
 						}
 					}
 
@@ -370,6 +384,15 @@ frappe.pages['timesheet-entry'].on_page_load = function(wrapper) {
 						frappe.msgprint(`Standard (non-overtime) hours cannot exceed daily limit of ${this.limits.standard} hrs.`);
 						return;
 					}
+
+					for (let otType in otHoursByType) {
+						const otInfo = otHoursByType[otType];
+						if (otInfo.maxAllowed > 0 && otInfo.hours > otInfo.maxAllowed) {
+							frappe.msgprint(`Overtime hours for "${otType}" (${otInfo.hours} hrs) exceed the maximum allowed limit of ${otInfo.maxAllowed} hrs.`);
+							return;
+						}
+					}
+
 					if (totalHours > this.limits.max) {
 						frappe.msgprint(`Total hours (including overtime) cannot exceed absolute daily limit of ${this.limits.max} hrs.`);
 						return;

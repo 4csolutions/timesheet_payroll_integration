@@ -7,6 +7,7 @@ def validate_timesheet(doc, method):
 	validate_date_locks(doc)
 	validate_overtime_eligibility(doc)
 	validate_single_overtime_type_per_day(doc)
+	validate_overtime_type_limits(doc)
 	validate_daily_limits(doc)
 	validate_approval_permission_on_change(doc)
 
@@ -82,6 +83,95 @@ def validate_single_overtime_type_per_day(doc):
 			frappe.throw(
 				_("On {0}, multiple different Overtime Types ({1}) are logged. Only one Overtime Type is allowed per day.")
 				.format(log_date, ", ".join(ot_types))
+			)
+
+def validate_overtime_type_limits(doc):
+	"""Validates that overtime hours for any overtime type do not exceed maximum_overtime_hours_allowed."""
+	employee = doc.employee
+	if not employee or not doc.time_logs:
+		return
+
+	# Cache activity types to their overtime type
+	activity_types = list(set(row.activity_type for row in doc.time_logs if row.activity_type))
+	if not activity_types:
+		return
+
+	ot_by_activity = {
+		act.name: act.overtime_type
+		for act in frappe.get_all("Activity Type", filters={"name": ["in", activity_types]}, fields=["name", "overtime_type"])
+		if act.overtime_type
+	}
+	if not ot_by_activity:
+		return
+
+	# Cache maximum_overtime_hours_allowed for the relevant overtime types
+	distinct_ot_types = list(set(ot_by_activity.values()))
+	ot_limits = {
+		ot.name: flt(ot.maximum_overtime_hours_allowed)
+		for ot in frappe.get_all("Overtime Type", filters={"name": ["in", distinct_ot_types]}, fields=["name", "maximum_overtime_hours_allowed"])
+	}
+
+	# Group overtime hours by (date, overtime_type) for the current document
+	current_ot_hours = {}
+	dates_to_check = set()
+	for row in doc.time_logs:
+		if not row.activity_type:
+			continue
+		ot_type = ot_by_activity.get(row.activity_type)
+		if not ot_type:
+			continue
+		max_allowed = ot_limits.get(ot_type, 0.0)
+		if max_allowed <= 0:
+			continue
+
+		log_date = getdate(row.from_time)
+		log_date_str = log_date.strftime("%Y-%m-%d")
+		dates_to_check.add(log_date_str)
+		key = (log_date_str, ot_type)
+		current_ot_hours[key] = current_ot_hours.get(key, 0.0) + flt(row.hours)
+
+	if not current_ot_hours:
+		return
+
+	# Fetch submitted/draft other timesheets on the same dates
+	filters = {
+		"employee": employee,
+		"docstatus": 1
+	}
+	if doc.name:
+		filters["name"] = ["!=", doc.name]
+
+	other_timesheets = frappe.get_all("Timesheet", filters=filters, pluck="name")
+	other_ot_hours = {}
+	if other_timesheets:
+		min_date = min(dates_to_check)
+		max_date = max(dates_to_check)
+
+		TimesheetDetail = frappe.qb.DocType("Timesheet Detail")
+		ActivityType = frappe.qb.DocType("Activity Type")
+		query = (
+			frappe.qb.from_(TimesheetDetail)
+			.join(ActivityType)
+			.on(TimesheetDetail.activity_type == ActivityType.name)
+			.select(TimesheetDetail.from_time, TimesheetDetail.hours, ActivityType.overtime_type)
+			.where(TimesheetDetail.parent.isin(other_timesheets))
+			.where(ActivityType.overtime_type.isin(distinct_ot_types))
+			.where(TimesheetDetail.from_time.between(min_date + " 00:00:00", max_date + " 23:59:59"))
+		)
+		for d in query.run(as_dict=True):
+			log_date_str = getdate(d.from_time).strftime("%Y-%m-%d")
+			if log_date_str in dates_to_check:
+				key = (log_date_str, d.overtime_type)
+				other_ot_hours[key] = other_ot_hours.get(key, 0.0) + flt(d.hours)
+
+	# Check against maximum_overtime_hours_allowed
+	for (log_date_str, ot_type), hours in current_ot_hours.items():
+		total_ot = hours + other_ot_hours.get((log_date_str, ot_type), 0.0)
+		max_allowed = ot_limits.get(ot_type, 0.0)
+		if max_allowed > 0 and total_ot > max_allowed:
+			frappe.throw(
+				_("On {0}, total overtime hours for Overtime Type '{1}' ({2} hrs) exceed the maximum allowed hours ({3} hrs).")
+				.format(log_date_str, ot_type, total_ot, max_allowed)
 			)
 
 def validate_daily_limits(doc):

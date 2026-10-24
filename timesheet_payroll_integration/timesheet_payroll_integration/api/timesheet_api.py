@@ -101,6 +101,17 @@ def get_employee_timesheet_data(start_date, end_date, employee=None):
 	projects = frappe.get_all("Project", filters={"status": "Open"}, fields=["name", "project_name"])
 	activities = frappe.get_all("Activity Type", fields=["name", "overtime_type"])
 
+	# Attach maximum_overtime_hours_allowed for overtime-linked activities
+	ot_type_names = list(set([a.overtime_type for a in activities if a.overtime_type]))
+	ot_limits_map = {}
+	if ot_type_names:
+		ot_limits_map = {
+			ot.name: flt(ot.maximum_overtime_hours_allowed)
+			for ot in frappe.get_all("Overtime Type", filters={"name": ["in", ot_type_names]}, fields=["name", "maximum_overtime_hours_allowed"])
+		}
+	for a in activities:
+		a["max_ot_hours"] = ot_limits_map.get(a.overtime_type, 0.0) if a.overtime_type else 0.0
+
 	return {
 		"employee": employee,
 		"employee_name": frappe.db.get_value("Employee", employee, "employee_name"),
