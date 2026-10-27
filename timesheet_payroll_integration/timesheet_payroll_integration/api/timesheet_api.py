@@ -331,7 +331,8 @@ def get_pending_approvals():
 	pending_timesheets = frappe.get_all(
 		"Timesheet",
 		filters=filters,
-		fields=["name", "employee", "employee_name", "start_date", "end_date", "total_hours", "workflow_state", "status"]
+		fields=["name", "employee", "employee_name", "start_date", "end_date", "total_hours", "workflow_state", "status", "creation"],
+		order_by="start_date desc, creation desc"
 	)
 
 	from frappe.model.workflow import get_transitions
@@ -340,7 +341,8 @@ def get_pending_approvals():
 		logs = frappe.get_all(
 			"Timesheet Detail",
 			filters={"parent": ts.name},
-			fields=["from_time", "hours", "project", "activity_type", "description"]
+			fields=["from_time", "hours", "project", "activity_type", "description"],
+			order_by="from_time asc, idx asc"
 		)
 		ts["logs"] = logs
 		
