@@ -4,12 +4,24 @@ from frappe.utils import getdate, today, add_months, add_days, flt
 from hrms.utils.holiday_list import get_holiday_list_for_employee
 
 def validate_timesheet(doc, method):
+	# If timesheet is being rejected back to Draft, allow saving so the user can fix invalid entries
+	is_rejecting = False
+	if not doc.is_new() and doc.has_value_changed("workflow_state"):
+		old_doc = doc.get_doc_before_save()
+		old_state = old_doc.get("workflow_state") if old_doc else None
+		if old_state == "Pending Approval" and doc.workflow_state in ["Draft", ""]:
+			is_rejecting = True
+
+	validate_approval_permission_on_change(doc)
+
+	if is_rejecting:
+		return
+
 	validate_date_locks(doc)
 	validate_overtime_eligibility(doc)
 	validate_single_overtime_type_per_day(doc)
 	validate_overtime_type_limits(doc)
 	validate_daily_limits(doc)
-	validate_approval_permission_on_change(doc)
 
 def on_timesheet_submit(doc, method):
 	generate_attendance(doc)
