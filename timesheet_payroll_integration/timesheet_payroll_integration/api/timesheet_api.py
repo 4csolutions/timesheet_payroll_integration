@@ -379,7 +379,7 @@ def process_approval(timesheet_name, action, comment=None):
 			# Fallback if workflow transition allowed role differs from manager's assigned role
 			if action == "Approve":
 				doc.workflow_state = "Approved"
-				doc.status = "Approved"
+				doc.status = "Submitted"
 				doc.docstatus = 1
 				doc.save(ignore_permissions=True)
 			elif action == "Reject":

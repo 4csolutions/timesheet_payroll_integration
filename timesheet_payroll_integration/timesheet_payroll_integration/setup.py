@@ -39,7 +39,7 @@ def create_timesheet_workflow():
 	states = [
 		{"state": "Draft", "doc_status": 0, "allow_edit": "Employee", "update_field": "status", "update_value": "Draft"},
 		{"state": "Pending Approval", "doc_status": 0, "allow_edit": "Employee", "update_field": "status", "update_value": "Draft"},
-		{"state": "Approved", "doc_status": 1, "allow_edit": "HR Manager", "update_field": "status", "update_value": "Approved"},
+		{"state": "Approved", "doc_status": 1, "allow_edit": "HR Manager", "update_field": "status", "update_value": "Submitted"},
 		{"state": "Payroll Locked", "doc_status": 1, "allow_edit": "HR Manager", "update_field": "status", "update_value": "Payslip"}
 	]
 

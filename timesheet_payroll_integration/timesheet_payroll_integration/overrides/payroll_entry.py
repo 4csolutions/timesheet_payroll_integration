@@ -81,9 +81,9 @@ class CustomPayrollEntry(PayrollEntry):
 					apply_workflow(doc, "Unlock Payroll")
 				except Exception:
 					doc.db_set("workflow_state", "Approved")
-					doc.db_set("status", "Approved")
+					doc.db_set("status", "Submitted")
 			else:
-				doc.status = "Approved"
+				doc.status = "Submitted"
 				doc.save(ignore_permissions=True)
 
 	def validate_timesheet_coverage(self):
