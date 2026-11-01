@@ -382,23 +382,9 @@ def process_approval(timesheet_name, action, comment=None):
 		if action in ["Approve", "Reject"]:
 			if not is_timesheet_approver(doc, frappe.session.user):
 				frappe.throw(_("Only the manager/approver linked in the Employee master can Approve/Reject this timesheet."))
-		
-		try:
-			doc = apply_workflow(doc, action)
-		except Exception as e:
-			# Fallback if workflow transition allowed role differs from manager's assigned role
-			if action == "Approve":
-				doc.workflow_state = "Approved"
-				doc.status = "Submitted"
-				doc.docstatus = 1
-				doc.save(ignore_permissions=True)
-			elif action == "Reject":
-				doc.workflow_state = "Draft"
-				doc.status = "Draft"
-				doc.save(ignore_permissions=True)
-			else:
-				raise e
-			
+
+		doc = apply_workflow(doc, action)
+
 		if comment:
 			doc.add_comment("Comment", text=f"Workflow Action '{action}': {comment}")
 	else:
@@ -544,32 +530,58 @@ def validate_payroll_timesheet_coverage(payroll_entry_name):
 
 @frappe.whitelist()
 def get_reporting_employees():
-	"""Returns list of employees reporting to the logged in user, including themselves."""
-	user_employee = frappe.db.get_value("Employee", {"user_id": frappe.session.user})
+	"""Returns list of employees reporting to the logged in user, including themselves.
+	For Administrator, System Manager, and HR Manager, returns all active employees.
+	"""
+	user = frappe.session.user
+	user_roles = frappe.get_roles(user)
+	is_admin_or_hr = user == "Administrator" or "HR Manager" in user_roles or "System Manager" in user_roles
+
+	user_employee = frappe.db.get_value("Employee", {"user_id": user})
+
+	if is_admin_or_hr:
+		all_employees = frappe.get_all(
+			"Employee",
+			filters={"status": "Active"},
+			fields=["name", "employee_name"],
+			order_by="employee_name asc"
+		)
+		res = []
+		for emp in all_employees:
+			if user_employee and emp.name == user_employee:
+				res.insert(0, {
+					"name": emp.name,
+					"employee_name": emp.employee_name + " (Me)"
+				})
+			else:
+				res.append(emp)
+		return res
+
 	if not user_employee:
 		return []
-	
+
 	# Fetch logged in employee details
 	current_emp_detail = frappe.db.get_value("Employee", user_employee, ["name", "employee_name"], as_dict=True)
-	
+
 	# Fetch reporting employees
 	reporting = frappe.get_all(
 		"Employee",
 		filters={"reports_to": user_employee, "status": "Active"},
-		fields=["name", "employee_name"]
+		fields=["name", "employee_name"],
+		order_by="employee_name asc"
 	)
-	
+
 	res = []
 	if current_emp_detail:
 		res.append({
 			"name": current_emp_detail.name,
 			"employee_name": current_emp_detail.employee_name + " (Me)"
 		})
-	
+
 	for emp in reporting:
 		if emp.name != user_employee:
 			res.append(emp)
-			
+
 	return res
 
 
