@@ -18,6 +18,7 @@ const EmployeeWorkspace = {
 		reportingEmployees: Array
 	},
 	emits: ['open-day', 'prev-period', 'next-period', 'today', 'toggle-period', 'change-month', 'change-year', 'submit-approval', 'change-employee'],
+	/* {% raw %} */
 	template: `
 		<div>
 			<div class="workspace-header">
@@ -128,6 +129,7 @@ const EmployeeWorkspace = {
 			</div>
 		</div>
 	`,
+	/* {% endraw %} */
 	data() {
 		return {
 			monthsList: ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']

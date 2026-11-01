@@ -461,58 +461,38 @@ frappe.pages['timesheet-entry'].on_page_load = function(wrapper) {
 						return;
 					}
 
-					const start = this.daysInPeriod[0].dateStr;
-					const end = this.daysInPeriod[this.daysInPeriod.length - 1].dateStr;
-					
-					// Exclude any draft logs matching the current modalDate
-					const otherLogs = this.loggedLogs.filter(l => 
-						!(l.from_time && this.normalizeDate(l.from_time) === this.modalDate) && 
+					// Save only the current modalDate's logs into its own daily Timesheet
+					const targetDateLogs = updatedLogs.map(l => {
+						let row = {
+							project: l.project,
+							activity_type: l.activity_type,
+							hours: l.hours,
+							description: l.description,
+							date: this.modalDate
+						};
+						if (this.extraFields) {
+							for (let f of this.extraFields) {
+								row[f.fieldname] = l[f.fieldname];
+							}
+						}
+						return row;
+					});
+
+					// Find if an existing draft timesheet already exists on this modalDate
+					const existingDayLog = this.loggedLogs.find(l => 
+						l.from_time && this.normalizeDate(l.from_time) === this.modalDate && 
 						(l.workflow_state === 'Draft' || !l.workflow_state)
 					);
-					const allLogs = [
-						...otherLogs.map(l => {
-							let row = {
-								project: l.project,
-								activity_type: l.activity_type,
-								hours: l.hours,
-								description: l.description,
-								date: this.normalizeDate(l.from_time) || start
-							};
-							if (this.extraFields) {
-								for (let f of this.extraFields) {
-									row[f.fieldname] = l[f.fieldname];
-								}
-							}
-							return row;
-						}),
-						...updatedLogs.map(l => {
-							let row = {
-								project: l.project,
-								activity_type: l.activity_type,
-								hours: l.hours,
-								description: l.description,
-								date: this.modalDate
-							};
-							if (this.extraFields) {
-								for (let f of this.extraFields) {
-									row[f.fieldname] = l[f.fieldname];
-								}
-							}
-							return row;
-						})
-					];
-
-					const draftLog = this.loggedLogs.find(l => l.workflow_state === 'Draft' || !l.workflow_state);
-					const tsName = draftLog ? draftLog.name : null;
+					const tsName = existingDayLog ? existingDayLog.name : null;
 
 					this.loading = true;
 					frappe.call({
 						method: 'timesheet_payroll_integration.timesheet_payroll_integration.api.timesheet_api.save_timesheet',
 						args: {
 							employee: this.employee,
-							start_date: start,
-							end_date: end,
-							time_logs: JSON.stringify(allLogs),
+							start_date: this.modalDate,
+							end_date: this.modalDate,
+							time_logs: JSON.stringify(targetDateLogs),
 							timesheet_name: tsName
 						},
 						callback: (r) => {
@@ -535,53 +515,38 @@ frappe.pages['timesheet-entry'].on_page_load = function(wrapper) {
 						frappe.msgprint('No time logs available to submit.');
 						return;
 					}
-					let tsName = null;
+
+					// Find all unique draft timesheet names in the current period view
+					let tsNames = [];
 					if (action === 'Submit for Approval' || action === 'Submit') {
-						const draftLog = logs.find(l => {
+						const draftLogs = logs.filter(l => {
 							const state = l.workflow_state || l.status;
 							return state === 'Draft' || !state;
 						});
-						tsName = draftLog ? draftLog.name : null;
+						tsNames = [...new Set(draftLogs.map(l => l.name).filter(Boolean))];
 					} else {
-						const pendingLog = logs.find(l => l.workflow_state === 'Pending Approval');
-						tsName = pendingLog ? pendingLog.name : null;
+						const pendingLogs = logs.filter(l => l.workflow_state === 'Pending Approval');
+						tsNames = [...new Set(pendingLogs.map(l => l.name).filter(Boolean))];
 					}
-					if (!tsName) {
-						tsName = logs[0].name;
-					}
-					if (!tsName) return;
 
-					let confirmMsg = 'Are you sure you want to proceed?';
-					if (action === 'Submit for Approval') {
-						confirmMsg = 'Are you sure you want to submit this timesheet for approval?';
-					} else if (action === 'Submit') {
-						confirmMsg = 'Are you sure you want to submit this timesheet?';
-					} else if (action === 'Approve') {
-						confirmMsg = 'Are you sure you want to approve this timesheet?';
-					} else if (action === 'Reject') {
-						confirmMsg = 'Are you sure you want to reject this timesheet?';
+					if (tsNames.length === 0) {
+						frappe.msgprint('No eligible timesheets found for this action.');
+						return;
 					}
+
+					let confirmMsg = `Are you sure you want to ${action.toLowerCase()} timesheets for ${tsNames.length} day(s)?`;
 
 					frappe.confirm(confirmMsg, () => {
 						this.loading = true;
 						frappe.call({
-							method: 'timesheet_payroll_integration.timesheet_payroll_integration.api.timesheet_api.process_approval',
+							method: 'timesheet_payroll_integration.timesheet_payroll_integration.api.timesheet_api.bulk_process_approval',
 							args: {
-								timesheet_name: tsName,
+								timesheet_names: JSON.stringify(tsNames),
 								action: action
 							},
 							callback: (r) => {
 								this.loading = false;
-								let alertMsg = 'Action completed successfully.';
-								if (action === 'Submit for Approval') {
-									alertMsg = 'Timesheet submitted for approval successfully.';
-								} else if (action === 'Submit') {
-									alertMsg = 'Timesheet submitted successfully.';
-								} else if (action === 'Approve') {
-									alertMsg = 'Timesheet approved successfully.';
-								} else if (action === 'Reject') {
-									alertMsg = 'Timesheet rejected successfully.';
-								}
+								let alertMsg = `${action} completed for ${tsNames.length} timesheet(s).`;
 								frappe.show_alert({message: alertMsg, indicator: 'green'});
 								this.loadTimesheetData();
 							}
@@ -625,6 +590,32 @@ frappe.pages['timesheet-entry'].on_page_load = function(wrapper) {
 							});
 						});
 					}
+				},
+				handleBulkInboxAction(names, action) {
+					if (!names || names.length === 0) return;
+					frappe.confirm(`Are you sure you want to ${action.toLowerCase()} ${names.length} timesheets?`, () => {
+						this.loading = true;
+						frappe.call({
+							method: 'timesheet_payroll_integration.timesheet_payroll_integration.api.timesheet_api.bulk_process_approval',
+							args: {
+								timesheet_names: JSON.stringify(names),
+								action: action
+							},
+							callback: (r) => {
+								this.loading = false;
+								if (r.message && r.message.success) {
+									frappe.show_alert({message: `Successfully processed ${r.message.processed} timesheets.`, indicator: 'green'});
+									this.loadPendingApprovals();
+									this.loadTimesheetData();
+								} else if (r.message && r.message.errors && r.message.errors.length > 0) {
+									const err = r.message.errors[0];
+									frappe.msgprint(`Failed to approve ${err.name}: ${err.error}`);
+									this.loadPendingApprovals();
+									this.loadTimesheetData();
+								}
+							}
+						});
+					});
 				},
 				submitRejection() {
 					if (!this.rejectReason) {

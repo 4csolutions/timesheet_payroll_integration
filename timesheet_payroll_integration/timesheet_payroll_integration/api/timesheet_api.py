@@ -161,15 +161,19 @@ def get_employee_timesheet_data(start_date, end_date, employee=None):
 
 @frappe.whitelist()
 def save_timesheet(employee, start_date, end_date, time_logs, timesheet_name=None):
-	"""Creates or updates a Timesheet document with the provided time logs."""
+	"""Creates or updates a Timesheet document for a single day.
+	Each distinct date gets its own isolated Timesheet document.
+	"""
 	time_logs = json.loads(time_logs)
 	workflow_name = frappe.db.get_value("Workflow", {"document_type": "Timesheet", "is_active": 1}, "name")
 
-	# 1. Resolve Timesheet Document
+	# Target date is taken from start_date (which represents the specific day being saved)
+	target_date = str(start_date).strip().split(" ")[0].split("T")[0]
+
+	# 1. Resolve Timesheet Document for this specific date
 	ts_doc = None
 	if timesheet_name and frappe.db.exists("Timesheet", timesheet_name):
 		loaded_ts = frappe.get_doc("Timesheet", timesheet_name)
-		# Allow editing if docstatus is 0, and if workflow exists, verify state is editable
 		is_editable = False
 		if loaded_ts.docstatus == 0:
 			if workflow_name:
@@ -181,39 +185,36 @@ def save_timesheet(employee, start_date, end_date, time_logs, timesheet_name=Non
 			ts_doc = loaded_ts
 			ts_doc.set("time_logs", [])
 
-	# Find any draft timesheets for this employee within or overlapping the date range
-	filters = {
-		"employee": employee,
-		"docstatus": 0,
-		"start_date": ["<=", end_date],
-		"end_date": [">=", start_date]
-	}
-	if workflow_name:
-		filters["workflow_state"] = ["in", ["Draft", "", None]]
-	existing = frappe.get_all("Timesheet", filters=filters, pluck="name")
-	
-	if not ts_doc and existing:
-		ts_doc = frappe.get_doc("Timesheet", existing[0])
-		ts_doc.set("time_logs", [])
-
-	# If there are duplicate/orphaned other draft timesheets in this period, clean them up
-	if ts_doc and existing:
-		for other_ts in existing:
-			if other_ts != ts_doc.name:
-				frappe.delete_doc("Timesheet", other_ts, ignore_permissions=True, force=True)
+	# Find any draft timesheets for this employee specifically covering target_date
+	if not ts_doc:
+		filters = {
+			"employee": employee,
+			"docstatus": 0,
+			"start_date": ["<=", target_date],
+			"end_date": [">=", target_date]
+		}
+		if workflow_name:
+			filters["workflow_state"] = ["in", ["Draft", "", None]]
+		existing = frappe.get_all("Timesheet", filters=filters, pluck="name")
+		if existing:
+			ts_doc = frappe.get_doc("Timesheet", existing[0])
+			ts_doc.set("time_logs", [])
 
 	if not ts_doc:
 		if not time_logs:
-			# If new and no time logs, nothing to do/save
 			return {"success": True, "timesheet_name": None, "workflow_state": None, "deleted": True}
-		
+
 		ts_doc = frappe.new_doc("Timesheet")
 		ts_doc.employee = employee
-		ts_doc.start_date = start_date
-		ts_doc.end_date = end_date
+		ts_doc.start_date = target_date
+		ts_doc.end_date = target_date
 		ts_doc.company = frappe.db.get_value("Employee", employee, "company")
 		if workflow_name:
 			ts_doc.workflow_state = "Draft"
+	else:
+		# Ensure start_date and end_date are aligned to the single target date
+		ts_doc.start_date = target_date
+		ts_doc.end_date = target_date
 
 	# 2. Append Logs and Calculate Datetime Boundaries (with deduplication)
 	seen_entries = set()
@@ -221,12 +222,11 @@ def save_timesheet(employee, start_date, end_date, time_logs, timesheet_name=Non
 
 	for log in time_logs:
 		log_hours = round(flt(log.get("hours")), 2)
-		raw_date = log.get("date") or start_date
+		raw_date = log.get("date") or target_date
 		log_date = str(raw_date).strip().split(" ")[0].split("T")[0]
 		project = log.get("project") or ""
 		activity_type = log.get("activity_type") or ""
 
-		# Deduplicate accidental identical entries within the payload
 		dedup_key = (log_date, project, activity_type, log_hours, log.get("description") or "")
 		if dedup_key in seen_entries:
 			continue
@@ -243,10 +243,21 @@ def save_timesheet(employee, start_date, end_date, time_logs, timesheet_name=Non
 			"from_time": from_time,
 			"to_time": to_time
 		})
-		
+
 		for key, val in log.items():
 			if key not in ["project", "activity_type", "hours", "description", "from_time", "to_time", "date"] and detail_meta.has_field(key):
 				row_doc.set(key, val)
+
+	# 3. If no logs remain, delete the draft timesheet
+	if not ts_doc.get("time_logs"):
+		if not ts_doc.is_new():
+			ts_doc.delete(ignore_permissions=True)
+			frappe.db.commit()
+		return {"success": True, "timesheet_name": None, "workflow_state": None, "deleted": True}
+
+	ts_doc.save(ignore_permissions=True)
+	frappe.db.commit()
+	return {"success": True, "timesheet_name": ts_doc.name, "workflow_state": ts_doc.workflow_state if workflow_name else ts_doc.status}
 
 	# 3. If no logs remain, delete the draft timesheet
 	if not ts_doc.get("time_logs"):
@@ -348,7 +359,6 @@ def get_pending_approvals():
 	from frappe.model.workflow import get_transitions
 
 	for ts in pending_timesheets:
-		ts["total_hours"] = round(flt(ts.get("total_hours")), 2)
 		logs = frappe.get_all(
 			"Timesheet Detail",
 			filters={"parent": ts.name},
@@ -358,6 +368,10 @@ def get_pending_approvals():
 		for l in logs:
 			l["hours"] = round(flt(l.get("hours")), 2)
 		ts["logs"] = logs
+		
+		# Ensure total_hours always reflects the actual sum of child details
+		child_hours_sum = sum(l["hours"] for l in logs)
+		ts["total_hours"] = round(child_hours_sum if child_hours_sum > 0 else flt(ts.get("total_hours")), 2)
 		
 		if workflow_name:
 			doc = frappe.get_doc("Timesheet", ts.name)
@@ -405,6 +419,29 @@ def process_approval(timesheet_name, action, comment=None):
 		
 	frappe.db.commit()
 	return {"success": True, "workflow_state": doc.workflow_state if workflow_name else doc.status}
+
+@frappe.whitelist()
+def bulk_process_approval(timesheet_names, action, comment=None):
+	"""Bulk approves or rejects multiple timesheets."""
+	if isinstance(timesheet_names, str):
+		timesheet_names = json.loads(timesheet_names)
+
+	results = []
+	errors = []
+
+	for name in timesheet_names:
+		try:
+			res = process_approval(name, action, comment)
+			results.append({"name": name, "success": True, "state": res.get("workflow_state")})
+		except Exception as e:
+			frappe.db.rollback()
+			errors.append({"name": name, "error": str(e)})
+
+	if errors and not results:
+		# If all failed, throw the first error
+		frappe.throw(errors[0]["error"])
+
+	return {"success": len(errors) == 0, "processed": len(results), "errors": errors}
 
 @frappe.whitelist()
 def validate_payroll_timesheet_coverage(payroll_entry_name):

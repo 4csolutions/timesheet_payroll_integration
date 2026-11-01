@@ -36,6 +36,7 @@
 	<approval-inbox v-if="activeTab === \`approver\`"
 		:pending-approvals="pendingApprovals"
 		@action="handleInboxAction"
+		@bulk-action="handleBulkInboxAction"
 	></approval-inbox>
 
 	<!-- Daily Logger Modal -->
