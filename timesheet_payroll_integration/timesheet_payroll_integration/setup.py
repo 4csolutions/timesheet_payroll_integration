@@ -155,7 +155,7 @@ def get_custom_fields():
 				"fieldname": "timesheet_past_month_section",
 				"label": "Timesheet Settings",
 				"fieldtype": "Section Break",
-				"insert_after": "allow_geolocation_tracking"
+				"insert_after": "shift_settings_section"
 			},
 			{
 				"fieldname": "allow_previous_months_timesheet",
