@@ -220,7 +220,7 @@ def save_timesheet(employee, start_date, end_date, time_logs, timesheet_name=Non
 	detail_meta = frappe.get_meta("Timesheet Detail")
 
 	for log in time_logs:
-		log_hours = flt(log.get("hours"))
+		log_hours = round(flt(log.get("hours")), 2)
 		raw_date = log.get("date") or start_date
 		log_date = str(raw_date).strip().split(" ")[0].split("T")[0]
 		project = log.get("project") or ""
@@ -348,12 +348,15 @@ def get_pending_approvals():
 	from frappe.model.workflow import get_transitions
 
 	for ts in pending_timesheets:
+		ts["total_hours"] = round(flt(ts.get("total_hours")), 2)
 		logs = frappe.get_all(
 			"Timesheet Detail",
 			filters={"parent": ts.name},
 			fields=["from_time", "hours", "project", "activity_type", "description"],
 			order_by="from_time asc, idx asc"
 		)
+		for l in logs:
+			l["hours"] = round(flt(l.get("hours")), 2)
 		ts["logs"] = logs
 		
 		if workflow_name:

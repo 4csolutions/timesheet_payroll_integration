@@ -123,7 +123,7 @@ const DailyLoggerModal = {
 									</div>
 								</td>
 								<td data-label="Hours">
-									<input type="number" v-model.number="log.hours" class="form-control" style="width: 80px;" min="0.5" step="0.5" :disabled="!isRowEditable(log)" />
+									<input type="number" v-model.number="log.hours" class="form-control" style="width: 80px;" min="0.01" step="0.01" :disabled="!isRowEditable(log)" />
 								</td>
 								<td data-label="Description">
 									<input type="text" v-model="log.description" class="form-control" placeholder="Optional notes" :disabled="!isRowEditable(log)" />
@@ -314,7 +314,7 @@ const DailyLoggerModal = {
 			const totalExistingHours = (this.logs || []).reduce((sum, l) => sum + parseFloat(l.hours || 0), 0);
 			const standardHours = (this.limits && this.limits.standard) ? this.limits.standard : 8.0;
 			const remainingHours = Math.max(0, standardHours - totalExistingHours);
-			const defaultHours = remainingHours > 0 ? remainingHours : 1.0;
+			const defaultHours = remainingHours > 0 ? parseFloat(remainingHours.toFixed(2)) : 1.0;
 
 			let row = { project: '', activity_type: '', hours: defaultHours, description: '' };
 			if (this.extraFields) {

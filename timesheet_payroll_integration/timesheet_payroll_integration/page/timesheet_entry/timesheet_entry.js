@@ -82,14 +82,16 @@ frappe.pages['timesheet-entry'].on_page_load = function(wrapper) {
 					return filtered;
 				},
 				totalStandardHours() {
-					return this.currentPeriodLogs
+					const total = this.currentPeriodLogs
 						.filter(l => !this.isOvertimeActivity(l.activity_type))
 						.reduce((sum, l) => sum + parseFloat(l.hours || 0), 0);
+					return parseFloat(total.toFixed(2));
 				},
 				totalOvertimeHours() {
-					return this.currentPeriodLogs
+					const total = this.currentPeriodLogs
 						.filter(l => this.isOvertimeActivity(l.activity_type))
 						.reduce((sum, l) => sum + parseFloat(l.hours || 0), 0);
+					return parseFloat(total.toFixed(2));
 				},
 				isManager() {
 					return this.canApprove ||
@@ -310,7 +312,8 @@ frappe.pages['timesheet-entry'].on_page_load = function(wrapper) {
 					return this.loggedLogs.filter(l => l.from_time && this.normalizeDate(l.from_time) === dateStr);
 				},
 				getDayHours(dateStr) {
-					return this.getDayLogs(dateStr).reduce((sum, l) => sum + parseFloat(l.hours || 0), 0);
+					const total = this.getDayLogs(dateStr).reduce((sum, l) => sum + parseFloat(l.hours || 0), 0);
+					return parseFloat(total.toFixed(2));
 				},
 				getDayStatus(dateStr) {
 					const logs = this.getDayLogs(dateStr);
