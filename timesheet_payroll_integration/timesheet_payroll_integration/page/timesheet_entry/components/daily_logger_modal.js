@@ -54,7 +54,7 @@ const DailyLoggerModal = {
 										   @focus="onProjectFocus(idx, log.project, $event)" 
 										   @input="onProjectInput(idx, $event.target.value)" 
 										   @blur="onProjectBlur(idx)"
-										   :disabled="!isModalEditable" />
+										   :disabled="!isRowEditable(log)" />
 									
 									<div class="project-search-dropdown" v-if="activeSearchIdx === idx && (projectSearchResults.length > 0 || projectSearchQuery)" :style="dropdownStyle">
 										<div v-if="projectSearchResults.length === 0" class="search-item-empty">
@@ -80,7 +80,7 @@ const DailyLoggerModal = {
 											   @focus="onFieldFocus(idx, field, log, $event)" 
 											   @input="onFieldInput(idx, $event.target.value)" 
 											   @blur="onFieldBlur(idx)"
-											   :disabled="!isModalEditable || (field.depends_on && !log[field.depends_on])" />
+											   :disabled="!isRowEditable(log) || (field.depends_on && !log[field.depends_on])" />
 										
 										<div class="project-search-dropdown" v-if="activeSearchFields[idx] === field.fieldname && (searchResults.length > 0 || searchQuery)" :style="dropdownStyle">
 											<div v-if="searchResults.length === 0" class="search-item-empty">
@@ -96,7 +96,7 @@ const DailyLoggerModal = {
 										</div>
 									</template>
 									<template v-else>
-										<input type="text" v-model="log[field.fieldname]" class="form-control" :disabled="!isModalEditable" />
+										<input type="text" v-model="log[field.fieldname]" class="form-control" :disabled="!isRowEditable(log)" />
 									</template>
 								</td>
 
@@ -108,7 +108,7 @@ const DailyLoggerModal = {
 										   @focus="onActivityFocus(idx, log.activity_type, $event)" 
 										   @input="onActivityInput(idx, $event.target.value)" 
 										   @blur="onActivityBlur(idx)"
-										   :disabled="!isModalEditable" />
+										   :disabled="!isRowEditable(log)" />
 									
 									<div class="project-search-dropdown" v-if="activeActivitySearchIdx === idx && (activitySearchResults.length > 0 || activitySearchQuery)" :style="dropdownStyle">
 										<div v-if="activitySearchResults.length === 0" class="search-item-empty">
@@ -123,13 +123,14 @@ const DailyLoggerModal = {
 									</div>
 								</td>
 								<td data-label="Hours">
-									<input type="number" v-model.number="log.hours" class="form-control" style="width: 80px;" min="0.5" step="0.5" :disabled="!isModalEditable" />
+									<input type="number" v-model.number="log.hours" class="form-control" style="width: 80px;" min="0.5" step="0.5" :disabled="!isRowEditable(log)" />
 								</td>
 								<td data-label="Description">
-									<input type="text" v-model="log.description" class="form-control" placeholder="Optional notes" :disabled="!isModalEditable" />
+									<input type="text" v-model="log.description" class="form-control" placeholder="Optional notes" :disabled="!isRowEditable(log)" />
 								</td>
 								<td data-label="Action" v-if="isModalEditable">
-									<button class="btn btn-danger" @click="deleteRow(idx)">Delete</button>
+									<button class="btn btn-danger" @click="deleteRow(idx)" v-if="isRowEditable(log)">Delete</button>
+									<span v-else class="badge badge-secondary" style="font-size: 0.75rem;">{{ log.workflow_state || 'Locked' }}</span>
 								</td>
 							</tr>
 						</tbody>
@@ -310,13 +311,23 @@ const DailyLoggerModal = {
 			});
 		},
 		addRow() {
-			let row = { project: '', activity_type: '', hours: 8.0, description: '' };
+			const totalExistingHours = (this.logs || []).reduce((sum, l) => sum + parseFloat(l.hours || 0), 0);
+			const standardHours = (this.limits && this.limits.standard) ? this.limits.standard : 8.0;
+			const remainingHours = Math.max(0, standardHours - totalExistingHours);
+			const defaultHours = remainingHours > 0 ? remainingHours : 1.0;
+
+			let row = { project: '', activity_type: '', hours: defaultHours, description: '' };
 			if (this.extraFields) {
 				for (let f of this.extraFields) {
 					row[f.fieldname] = '';
 				}
 			}
 			this.logs.push(row);
+		},
+		isRowEditable(log) {
+			if (!this.isModalEditable) return false;
+			const state = log.workflow_state || log.status;
+			return state === 'Draft' || !state;
 		},
 		deleteRow(idx) {
 			this.logs.splice(idx, 1);

@@ -149,10 +149,19 @@ frappe.pages['timesheet-entry'].on_page_load = function(wrapper) {
 				},
 				isModalEditable() {
 					if (this.modalLogs.length === 0) return true;
-					return this.modalLogs.every(l => {
-						const state = l.workflow_state || l.status;
-						return state === 'Draft' || !state;
-					});
+					const editableLogs = this.modalLogs.filter(l => l.workflow_state === 'Draft' || !l.workflow_state);
+					const nonDraftLogs = this.modalLogs.filter(l => l.workflow_state && l.workflow_state !== 'Draft');
+					const totalBookedHours = this.modalLogs.reduce((sum, l) => sum + parseFloat(l.hours || 0), 0);
+					const maxHours = this.limits.standard || 8.0;
+
+					// If all rows are draft, it's fully editable
+					if (nonDraftLogs.length === 0) return true;
+
+					// If there are submitted/locked rows but total hours is less than standard hours,
+					// allow adding a row for remaining hours
+					if (totalBookedHours < maxHours) return true;
+
+					return editableLogs.length > 0;
 				}
 			},
 			created() {
@@ -388,7 +397,7 @@ frappe.pages['timesheet-entry'].on_page_load = function(wrapper) {
 						this.modalLogs.push({
 							project: '',
 							activity_type: '',
-							hours: 8.0,
+							hours: this.limits.standard || 8.0,
 							description: '',
 							date: this.modalDate
 						});
