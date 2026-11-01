@@ -79,8 +79,8 @@ const EmployeeWorkspace = {
 					<div v-for="d in daysInPeriod" 
 						 :key="d.dateStr" 
 						 class="day-card" 
-						 :class="{ holiday: isHolidayDate(d.dateStr), leave: getLeaveType(d.dateStr) || isFutureDate(d.dateStr) }"
-						 @click="!getLeaveType(d.dateStr) && !isFutureDate(d.dateStr) && $emit('open-day', d)">
+						 :class="{ holiday: isHolidayDate(d.dateStr), leave: getLeaveType(d.dateStr) || isFutureDate(d.dateStr) || isPastMonthLocked(d.dateStr) }"
+						 @click="!getLeaveType(d.dateStr) && !isFutureDate(d.dateStr) && !isPastMonthLocked(d.dateStr) && $emit('open-day', d)">
 						
 						<!-- Status Badge top-right -->
 						<div v-if="getDayStatus(d.dateStr)" 
@@ -139,6 +139,9 @@ const EmployeeWorkspace = {
 		},
 		isFutureDate(dateStr) {
 			return dateStr > frappe.datetime.get_today();
+		},
+		isPastMonthLocked(dateStr) {
+			return this.$parent.isPastMonthLocked ? this.$parent.isPastMonthLocked(dateStr) : false;
 		},
 		isHolidayDate(dateStr) {
 			return this.$parent.isHolidayDate(dateStr);

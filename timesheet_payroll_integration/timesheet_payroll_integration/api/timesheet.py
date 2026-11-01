@@ -29,20 +29,45 @@ def on_timesheet_submit(doc, method):
 def on_timesheet_cancel(doc, method):
 	cancel_linked_attendance(doc)
 
-def validate_date_locks(doc):
-	"""Enforces future dates block and previous months locking (with role bypass)."""
-	current_today = getdate(today())
-	user_roles = frappe.get_roles()
-	is_manager = "HR Manager" in user_roles or "System Manager" in user_roles
+def is_past_month_locked_for_date(log_date, current_today=None):
+	"""Checks whether a given log date is locked because it belongs to a past month,
+
+	considering HR Settings (allow toggle, grace period) and role bypass.
+	"""
+	current_today = getdate(current_today or today())
+	log_date = getdate(log_date)
 
 	first_day_of_current_month = current_today.replace(day=1)
+	if log_date >= first_day_of_current_month:
+		return False
+
+	user_roles = frappe.get_roles()
+	is_manager = "HR Manager" in user_roles or "System Manager" in user_roles
+	if is_manager:
+		return False
+
+	allow_previous_months = frappe.db.get_single_value("HR Settings", "allow_previous_months_timesheet")
+	if allow_previous_months:
+		return False
+
+	grace_days = int(frappe.db.get_single_value("HR Settings", "previous_month_grace_period_days") or 0)
+	if grace_days > 0 and current_today.day <= grace_days:
+		first_day_of_prev_month = add_days(first_day_of_current_month, -1).replace(day=1)
+		if log_date >= first_day_of_prev_month:
+			return False
+
+	return True
+
+def validate_date_locks(doc):
+	"""Enforces future dates block and previous months locking (with grace period & role bypass)."""
+	current_today = getdate(today())
 
 	for row in doc.time_logs:
 		log_date = getdate(row.from_time)
 		if log_date > current_today:
 			frappe.throw(_("Row #{0}: Timesheet entries for future dates are not allowed (Date: {1})").format(row.idx, log_date))
 
-		if log_date < first_day_of_current_month and not is_manager:
+		if is_past_month_locked_for_date(log_date, current_today):
 			frappe.throw(_("Row #{0}: Timesheet edits for previous months are locked out (Date: {1})").format(row.idx, log_date))
 
 def validate_overtime_eligibility(doc):

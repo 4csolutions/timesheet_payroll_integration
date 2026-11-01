@@ -130,6 +130,13 @@ def get_employee_timesheet_data(start_date, end_date, employee=None):
 	for a in activities:
 		a["max_ot_hours"] = ot_limits_map.get(a.overtime_type, 0.0) if a.overtime_type else 0.0
 
+	# Get Past Month Locking configs
+	from timesheet_payroll_integration.timesheet_payroll_integration.api.timesheet import is_past_month_locked_for_date
+	user_roles = frappe.get_roles()
+	is_hr_manager = "HR Manager" in user_roles or "System Manager" in user_roles
+	allow_previous_months = bool(frappe.db.get_single_value("HR Settings", "allow_previous_months_timesheet"))
+	grace_days = int(frappe.db.get_single_value("HR Settings", "previous_month_grace_period_days") or 0)
+
 	return {
 		"employee": employee,
 		"employee_name": frappe.db.get_value("Employee", employee, "employee_name"),
@@ -142,6 +149,9 @@ def get_employee_timesheet_data(start_date, end_date, employee=None):
 		"activities": activities,
 		"extra_fields": extra_fields,
 		"can_approve": can_user_approve_timesheets(),
+		"allow_previous_months": allow_previous_months,
+		"grace_days": grace_days,
+		"is_hr_manager": is_hr_manager,
 		"limits": {
 			"standard": frappe.db.get_single_value("HR Settings", "standard_working_hours") or 8.0,
 			"max": frappe.db.get_single_value("Payroll Settings", "max_working_hours_against_timesheet") or 12.0,

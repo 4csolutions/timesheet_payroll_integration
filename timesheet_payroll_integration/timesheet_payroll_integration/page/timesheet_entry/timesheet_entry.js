@@ -57,7 +57,10 @@ frappe.pages['timesheet-entry'].on_page_load = function(wrapper) {
 					hasWorkflow: false,
 					canApprove: false,
 					reportingEmployees: [],
-					extraFields: []
+					extraFields: [],
+					allowPreviousMonths: false,
+					graceDays: 0,
+					isHrManager: false
 				};
 			},
 			computed: {
@@ -210,6 +213,9 @@ frappe.pages['timesheet-entry'].on_page_load = function(wrapper) {
 								this.holidays = data.holidays || [];
 								this.leaves = data.leaves || [];
 								this.extraFields = data.extra_fields || [];
+								this.allowPreviousMonths = Boolean(data.allow_previous_months);
+								this.graceDays = parseInt(data.grace_days || 0);
+								this.isHrManager = Boolean(data.is_hr_manager);
 
 								if (this.canApprove && (!this.pendingApprovals || this.pendingApprovals.length === 0)) {
 									this.loadPendingApprovals();
@@ -326,6 +332,23 @@ frappe.pages['timesheet-entry'].on_page_load = function(wrapper) {
 					const act = this.activities.find(a => a.name === actName);
 					return act ? !!act.overtime_type : false;
 				},
+				isPastMonthLocked(dateStr) {
+					if (!dateStr || this.isHrManager || this.allowPreviousMonths) return false;
+					const todayStr = frappe.datetime.get_today();
+					const todayDate = new Date(todayStr);
+					const firstDayCurrentMonth = new Date(todayDate.getFullYear(), todayDate.getMonth(), 1);
+					const targetDate = new Date(dateStr);
+					if (targetDate >= firstDayCurrentMonth) return false;
+
+					// Check grace period for previous month
+					if (this.graceDays > 0 && todayDate.getDate() <= this.graceDays) {
+						const firstDayPrevMonth = new Date(todayDate.getFullYear(), todayDate.getMonth() - 1, 1);
+						if (targetDate >= firstDayPrevMonth) {
+							return false;
+						}
+					}
+					return true;
+				},
 				
 				// Modal Logging Methods
 				openDayLogger(day) {
@@ -335,6 +358,11 @@ frappe.pages['timesheet-entry'].on_page_load = function(wrapper) {
 					const leave = this.getLeaveType(dateStr);
 					if (leave && !leave.includes('Half Day')) {
 						frappe.show_alert({message: 'Cannot log timesheet on a full leave day.', indicator: 'red'});
+						return;
+					}
+
+					if (this.isPastMonthLocked(dateStr)) {
+						frappe.show_alert({message: 'Timesheet logging for past months is locked out.', indicator: 'orange'});
 						return;
 					}
 					

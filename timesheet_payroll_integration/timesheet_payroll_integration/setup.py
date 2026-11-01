@@ -150,6 +150,31 @@ def create_custom_page():
 
 def get_custom_fields():
 	return {
+		"HR Settings": [
+			{
+				"fieldname": "timesheet_past_month_section",
+				"label": "Timesheet Settings",
+				"fieldtype": "Section Break",
+				"insert_after": "allow_geolocation_tracking"
+			},
+			{
+				"fieldname": "allow_previous_months_timesheet",
+				"label": "Allow Timesheet Entry for Previous Months",
+				"fieldtype": "Check",
+				"default": "0",
+				"description": "If enabled, employees can log and edit timesheets for dates prior to the current month without manager role.",
+				"insert_after": "timesheet_past_month_section"
+			},
+			{
+				"fieldname": "previous_month_grace_period_days",
+				"label": "Previous Month Grace Period (Days)",
+				"fieldtype": "Int",
+				"default": "0",
+				"description": "Number of days into the current month during which employees are still allowed to fill previous month's timesheet (e.g. 5 means allowed until 5th of current month). Set 0 to disable grace period.",
+				"depends_on": "eval:!doc.allow_previous_months_timesheet",
+				"insert_after": "allow_previous_months_timesheet"
+			}
+		],
 		"Timesheet": [
 			{
 				"fieldname": "reports_to_user",
