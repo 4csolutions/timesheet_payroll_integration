@@ -137,9 +137,18 @@ def get_employee_timesheet_data(start_date, end_date, employee=None):
 	allow_previous_months = bool(frappe.db.get_single_value("HR Settings", "allow_previous_months_timesheet"))
 	grace_days = int(frappe.db.get_single_value("HR Settings", "previous_month_grace_period_days") or 0)
 
+	emp_details = frappe.db.get_value(
+		"Employee",
+		employee,
+		["employee_name", "date_of_joining", "relieving_date"],
+		as_dict=True
+	) or {}
+
 	return {
 		"employee": employee,
-		"employee_name": frappe.db.get_value("Employee", employee, "employee_name"),
+		"employee_name": emp_details.get("employee_name"),
+		"date_of_joining": str(emp_details.get("date_of_joining")) if emp_details.get("date_of_joining") else None,
+		"relieving_date": str(emp_details.get("relieving_date")) if emp_details.get("relieving_date") else None,
 		"is_timesheet_based": is_timesheet_based,
 		"has_workflow": bool(workflow_name),
 		"holidays": [str(h) for h in holidays],

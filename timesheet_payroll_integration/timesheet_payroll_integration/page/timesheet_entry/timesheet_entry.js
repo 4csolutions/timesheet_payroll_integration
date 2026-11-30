@@ -24,6 +24,8 @@ frappe.pages['timesheet-entry'].on_page_load = function(wrapper) {
 					loading: true,
 					employee: '',
 					employeeName: '',
+					dateOfJoining: null,
+					relievingDate: null,
 					isTimesheetBased: false,
 					holidays: [],
 					leaves: [],
@@ -147,7 +149,23 @@ frappe.pages['timesheet-entry'].on_page_load = function(wrapper) {
 				},
 				requiredHours() {
 					if (this.daysInPeriod.length === 0) return 0;
-					return this.daysInPeriod.filter(d => !this.isHolidayDate(d.dateStr) && !this.getLeaveType(d.dateStr)).length * this.limits.standard;
+					const minHours = parseFloat(this.limits.minimum || 8.0);
+					let expectedDays = 0;
+					for (const d of this.daysInPeriod) {
+						if (this.dateOfJoining && d.dateStr < this.dateOfJoining) continue;
+						if (this.relievingDate && d.dateStr > this.relievingDate) continue;
+						if (this.isHolidayDate(d.dateStr)) continue;
+
+						const leave = this.getLeaveType(d.dateStr);
+						if (leave) {
+							if (leave === 'Half Day Leave') {
+								expectedDays += 0.5;
+							}
+							continue;
+						}
+						expectedDays += 1.0;
+					}
+					return parseFloat((expectedDays * minHours).toFixed(2));
 				},
 				isModalEditable() {
 					if (this.modalLogs.length === 0) return true;
@@ -215,6 +233,8 @@ frappe.pages['timesheet-entry'].on_page_load = function(wrapper) {
 								const data = r.message;
 								this.employee = data.employee;
 								this.employeeName = data.employee_name;
+								this.dateOfJoining = data.date_of_joining || null;
+								this.relievingDate = data.relieving_date || null;
 								this.isTimesheetBased = data.is_timesheet_based;
 								this.hasWorkflow = data.has_workflow;
 								this.canApprove = Boolean(data.can_approve);
@@ -335,7 +355,8 @@ frappe.pages['timesheet-entry'].on_page_load = function(wrapper) {
 						const from = pvi_parse_date(leave.from_date);
 						const to = pvi_parse_date(leave.to_date);
 						if (date >= from && date <= to) {
-							return leave.is_half_day ? 'Half Day Leave' : leave.leave_type;
+							const isHalfDay = Boolean(leave.half_day) && this.normalizeDate(leave.half_day_date) === dateStr;
+							return isHalfDay ? 'Half Day Leave' : leave.leave_type;
 						}
 					}
 					return '';

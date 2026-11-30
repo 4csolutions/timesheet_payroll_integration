@@ -18,7 +18,7 @@ def send_weekly_timesheet_reminders():
 	previous_week_start = add_days(current_today, -days_to_last_monday)
 	previous_week_end = add_days(previous_week_start, 6)
 
-	standard_working_hours = frappe.db.get_single_value("HR Settings", "standard_working_hours") or 8.0
+	minimum_hours_per_day = flt(frappe.db.get_single_value("Payroll Settings", "minimum_hours_per_day") or 8.0)
 	
 	active_employees = frappe.get_all(
 		"Employee",
@@ -65,7 +65,7 @@ def send_weekly_timesheet_reminders():
 				
 			expected_days += 0.5 if is_half_day else 1.0
 
-		expected_hours = expected_days * standard_working_hours
+		expected_hours = flt(expected_days * minimum_hours_per_day, 2)
 		if expected_hours <= 0:
 			continue
 
