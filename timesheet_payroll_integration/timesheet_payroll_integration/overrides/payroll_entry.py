@@ -1,7 +1,12 @@
 import frappe
 from frappe import _
-from frappe.utils import flt, getdate, format_date
+from frappe.utils import date_diff, flt, format_date, getdate
 from hrms.payroll.doctype.payroll_entry.payroll_entry import PayrollEntry
+from hrms.utils.holiday_list import (
+	clip_holiday_list_ranges,
+	get_holiday_list_ranges_for_employees,
+	get_holidays_in_ranges_map,
+)
 
 class CustomPayrollEntry(PayrollEntry):
 	def before_submit(self):
@@ -15,6 +20,75 @@ class CustomPayrollEntry(PayrollEntry):
 	def on_cancel(self):
 		super().on_cancel()
 		self.unlock_timesheets()
+
+	@frappe.whitelist()
+	def get_employees_with_unmarked_attendance(self) -> list[dict] | None:
+		"""Counts only submitted Attendance on non-holiday payroll days so holiday attendance
+		cannot mask unmarked working days."""
+		if not self.validate_attendance:
+			return
+
+		employees = [emp.employee for emp in self.employees]
+		if not employees:
+			return []
+
+		unmarked_attendance = []
+		employee_details = {record.name: record for record in self.get_employee_and_attendance_details()}
+		holiday_list_ranges = get_holiday_list_ranges_for_employees(
+			{name: details.company for name, details in employee_details.items()},
+			self.start_date,
+			self.end_date,
+		)
+
+		payroll_dates = {}
+		for employee, details in employee_details.items():
+			payroll_dates[employee] = self.get_payroll_dates_for_employee(details)
+			holiday_list_ranges[employee] = clip_holiday_list_ranges(
+				holiday_list_ranges.get(employee, []), *payroll_dates[employee]
+			)
+
+		holidays = get_holidays_in_ranges_map(holiday_list_ranges)
+
+		Attendance = frappe.qb.DocType("Attendance")
+		attendance_rows = (
+			frappe.qb.from_(Attendance)
+			.select(Attendance.employee, Attendance.attendance_date)
+			.where(Attendance.employee.isin(employees))
+			.where(Attendance.attendance_date.between(self.start_date, self.end_date))
+			.where(Attendance.docstatus == 1)
+		).run(as_dict=True)
+
+		attendance_dates_map = {}
+		for row in attendance_rows:
+			attendance_dates_map.setdefault(row.employee, set()).add(getdate(row.attendance_date))
+
+		for emp in self.employees:
+			details = employee_details.get(emp.employee)
+			if not details:
+				continue
+
+			start_date, end_date = payroll_dates[emp.employee]
+			start_dt, end_dt = getdate(start_date), getdate(end_date)
+			payroll_days = date_diff(end_dt, start_dt) + 1
+
+			holiday_dates = {getdate(h.holiday_date) for h in holidays.get(emp.employee, [])}
+			marked_working_days = {
+				att_date
+				for att_date in attendance_dates_map.get(emp.employee, set())
+				if start_dt <= att_date <= end_dt and att_date not in holiday_dates
+			}
+			unmarked_days = payroll_days - (len(holiday_dates) + len(marked_working_days))
+
+			if unmarked_days > 0:
+				unmarked_attendance.append(
+					{
+						"employee": emp.employee,
+						"employee_name": emp.employee_name,
+						"unmarked_days": unmarked_days,
+					}
+				)
+
+		return unmarked_attendance
 
 	def lock_timesheets(self):
 		"""Transitions all submitted timesheets for this period/employees to 'Payroll Locked' state."""
