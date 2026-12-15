@@ -29,7 +29,6 @@ const DailyLoggerModal = {
 		};
 	},
 	template: `
-		{% raw %}
 		<div class="modal-overlay" v-if="visible">
 			<div class="modal-content">
 				<h3>Manage Allocation for {{ formatDate(date) }}</h3>
@@ -149,7 +148,6 @@ const DailyLoggerModal = {
 				</div>
 			</div>
 		</div>
-		{% endraw %}
 	`,
 	methods: {
 		formatDate(dateStr) {

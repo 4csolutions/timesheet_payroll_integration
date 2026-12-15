@@ -261,6 +261,9 @@ class CustomPayrollEntry(PayrollEntry):
 		if not submitted_slips:
 			return super().make_journal_entry(accounts, *args, **kwargs)
 
+		# Check once if Department is configured as an Accounting Dimension on Journal Entry Account
+		has_department_dimension = frappe.db.has_column("Journal Entry Account", "department")
+
 		# Get configuration defaults
 		default_project = frappe.db.get_single_value("Payroll Settings", "internal_default_project")
 		default_cost_center = frappe.db.get_single_value("Payroll Settings", "internal_default_cost_center")
@@ -471,7 +474,14 @@ class CustomPayrollEntry(PayrollEntry):
 					proj_cc = project_cc_map.get(proj) if proj else None
 					proj_dept = project_dept_map.get(proj) if proj else None
 					proj_dept_cc = departments_data.get(proj_dept) if proj_dept else None
-					resolved_cc = emp_cc or proj_dept_cc or proj_cc or dept_cc or default_cost_center
+
+					is_overhead_project = (default_project and proj == default_project) or not proj_dept
+					if is_overhead_project:
+						resolved_dept = dept
+						resolved_cc = emp_cc or dept_cc or proj_cc or default_cost_center
+					else:
+						resolved_dept = proj_dept or dept
+						resolved_cc = emp_cc or proj_dept_cc or proj_cc or dept_cc or default_cost_center
 					
 					if not resolved_cc:
 						frappe.throw(
@@ -484,6 +494,7 @@ class CustomPayrollEntry(PayrollEntry):
 					allocated_rows.append({
 						"project": proj,
 						"cost_center": resolved_cc,
+						"department": resolved_dept,
 						"ratio": ratio,
 						"amount": allocated_amt,
 						"standard_hours": 0.0 if is_ot else (standard_project_hours.get(proj, 0.0) or 0.0),
@@ -504,6 +515,7 @@ class CustomPayrollEntry(PayrollEntry):
 					allocated_rows.append({
 						"project": default_project,
 						"cost_center": resolved_cc,
+						"department": dept,
 						"ratio": remainder_ratio,
 						"amount": allocated_amt,
 						"standard_hours": 0.0,
@@ -520,6 +532,8 @@ class CustomPayrollEntry(PayrollEntry):
 						"cost_center": item["cost_center"],
 						"project": item["project"],
 					}
+					if has_department_dimension and item.get("department"):
+						row["department"] = item["department"]
 					new_debit_accounts.append(row)
 
 		final_accounts = non_expense_accounts + new_debit_accounts
