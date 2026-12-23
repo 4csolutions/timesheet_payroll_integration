@@ -335,31 +335,35 @@ def generate_attendance(doc):
 	emp_holidays = holidays_map.get(employee, set())
 
 	for log_date, hours in daily_hours.items():
-		# 1. Skip holidays
-		if log_date in emp_holidays:
-			continue
-
-		# 2. Skip if full-day leave is approved
-		leave_type, is_half_day = get_leave_details(employee, log_date)
-		if leave_type and not is_half_day:
-			continue
-
-		# Determine Status
-		# If there is a half-day leave on this day, validation was halved. Check threshold relative to half-day
-		actual_min_full = min_hours_full / 2 if is_half_day else min_hours_full
-		actual_min_half = min_hours_half / 2 if is_half_day else min_hours_half
-
-		if hours >= actual_min_full:
-			status = "Present"
-		elif hours >= actual_min_half:
-			status = "Half Day"
-		else:
-			status = "Absent"
-
 		ot_type = None
 		ot_hours = 0.0
 		if log_date in daily_overtime:
 			ot_type, ot_hours = daily_overtime[log_date]
+
+		is_half_day = False
+
+		# 1. On holidays, only generate Present Attendance if overtime is logged (required by Overtime Slip)
+		if log_date in emp_holidays:
+			if not ot_type or ot_hours <= 0:
+				continue
+			status = "Present"
+		else:
+			# 2. Skip if full-day leave is approved
+			leave_type, is_half_day = get_leave_details(employee, log_date)
+			if leave_type and not is_half_day:
+				continue
+
+			# Determine Status
+			# If there is a half-day leave on this day, validation was halved. Check threshold relative to half-day
+			actual_min_full = min_hours_full / 2 if is_half_day else min_hours_full
+			actual_min_half = min_hours_half / 2 if is_half_day else min_hours_half
+
+			if hours >= actual_min_full:
+				status = "Present"
+			elif hours >= actual_min_half:
+				status = "Half Day"
+			else:
+				status = "Absent"
 
 		# Check existing attendance
 		existing = frappe.get_all("Attendance", filters={"employee": employee, "attendance_date": log_date, "docstatus": ["<", 2]}, fields=["name", "docstatus", "status"])

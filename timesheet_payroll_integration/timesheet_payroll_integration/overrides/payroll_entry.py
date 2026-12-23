@@ -359,7 +359,10 @@ class CustomPayrollEntry(PayrollEntry):
 			for d in all_ts_details:
 				ts_details_map.setdefault(d.employee, []).append(d)
 
-		# Fetch all attendance records in bulk for get_attendance_days calculation
+		# Fetch all attendance records and holidays in bulk for standard working days calculation
+		from timesheet_payroll_integration.timesheet_payroll_integration.api.timesheet import get_employees_holidays
+
+		holidays_map = get_employees_holidays(employees_list, self.start_date, self.end_date) if employees_list else {}
 		attendance_map = {}
 		if employees_list:
 			attendances = frappe.get_all(
@@ -402,11 +405,15 @@ class CustomPayrollEntry(PayrollEntry):
 				else:
 					standard_logs.append(log)
 
-			# Calculate Standard Ratios using batched attendance
+			# Calculate Standard Ratios using batched attendance (excluding holiday overtime attendance)
 			emp_atts = attendance_map.get(employee, [])
+			emp_holidays = holidays_map.get(employee, set())
 			attendance_days = 0.0
 			for att in emp_atts:
-				if getdate(att.attendance_date) >= getdate(start_date) and getdate(att.attendance_date) <= getdate(end_date):
+				att_date = getdate(att.attendance_date)
+				if att_date >= getdate(start_date) and att_date <= getdate(end_date):
+					if att_date in emp_holidays:
+						continue
 					if att.status == "Half Day":
 						attendance_days += 0.5
 					else:
